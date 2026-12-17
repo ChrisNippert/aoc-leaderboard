@@ -1,5 +1,6 @@
+import hashlib
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse
@@ -11,12 +12,14 @@ from starlette.datastructures import UploadFile
 from .. import boards
 from ..config import Settings, load_settings
 from ..db import init_db, make_engine
-from ..models import Entry, Job, Puzzle, PuzzleInput, Submission, User
-from ..scheduler import release_held
+from ..models import Entry, Job, Puzzle, PuzzleInput, Submission, User, Worker
+from ..names import Namer
+from ..scheduler import now, release_held
 from ..storage import Storage
 from ..upload import (Duplicate, Limits, UploadError, create_submission, new_workspace, same_tree_elsewhere,
                       unpack_archive, write_folder)
-from .auth import current_user, get_session, require_admin
+from .auth import (COOKIE, LOGIN, LoginRequired, current_user, end_session, get_session, issue_key, require_admin,
+                   start_session, user_for_key)
 
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 
@@ -55,14 +58,56 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return PlainTextResponse("cross-origin request blocked", status_code=403)
         return await call_next(request)
 
-    def render(request, name, user, **context):
-        return templates.TemplateResponse(request, name, {"user": user, **context})
+    @app.exception_handler(LoginRequired)
+    async def login_required(request: Request, _error):
+        if request.method == "GET":
+            target = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+            return RedirectResponse(f"/login?next={quote(target)}", status_code=303)
+        return PlainTextResponse("not signed in", status_code=401)
 
-    def get_puzzle(session, day, part) -> Puzzle:
-        puzzle = session.scalar(select(Puzzle).where(Puzzle.day == day, Puzzle.part == part))
+    def render(request, template, user, status_code=200, standings_anonymous=False, **context):
+        namer = Namer(user, settings.secret_key, standings_anonymous)
+        return templates.TemplateResponse(request, template, {
+            "user": user, "name": namer, "auth_mode": settings.auth_mode, **context}, status_code=status_code)
+
+    def safe_next(value: str) -> str:
+        return value if value.startswith("/") and not value.startswith("//") else "/"
+
+    @app.get("/login")
+    def login_form(request: Request, next: str = "/"):
+        return templates.TemplateResponse(request, "login.html", {"user": None, "next": safe_next(next), "error": None})
+
+    @app.post("/login")
+    async def login(request: Request, session: Session = Depends(get_session)):
+        if settings.auth_mode != "keys":
+            raise HTTPException(404)
+        form = await request.form()
+        target = safe_next(str(form.get("next") or "/"))
+        user = user_for_key(session, str(form.get("key") or ""))
+        if user is None:
+            return templates.TemplateResponse(request, "login.html", {
+                "user": None, "next": target, "error": "That key isn't valid."}, status_code=401)
+        token = start_session(session, user, settings.session_days)
+        response = RedirectResponse(target, status_code=303)
+        response.set_cookie(COOKIE, token, max_age=settings.session_days * 86400, httponly=True,
+                            secure=settings.cookie_secure, samesite="lax")
+        return response
+
+    @app.post("/logout")
+    def logout(request: Request, session: Session = Depends(get_session)):
+        end_session(session, request.cookies.get(COOKIE))
+        response = RedirectResponse("/login", status_code=303)
+        response.delete_cookie(COOKIE)
+        return response
+
+    def get_puzzle(session, puzzle_id) -> Puzzle:
+        puzzle = session.get(Puzzle, puzzle_id) if puzzle_id is not None else None
         if puzzle is None:
             raise HTTPException(404, "no such puzzle")
         return puzzle
+
+    def puzzle_list(session) -> list[Puzzle]:
+        return sorted(session.scalars(select(Puzzle)).all(), key=lambda p: p.sort_key)
 
     @app.get("/healthz")
     def healthz():
@@ -70,27 +115,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/")
     def index(request: Request, user: User = Depends(current_user), session: Session = Depends(get_session)):
-        puzzles = session.scalars(select(Puzzle).order_by(Puzzle.day, Puzzle.part)).all()
+        puzzles = puzzle_list(session)
         leaders = {}
         for puzzle in puzzles:
             rows = boards.board(session, puzzle, settings.runs)
             leaders[puzzle.id] = rows[0][1] if rows else None
         return render(request, "index.html", user, puzzles=puzzles, leaders=leaders,
-                      standings=boards.standings(session, settings.runs))
+                      standings=boards.standings(session, settings.runs),
+                      standings_anonymous=any(p.anonymous for p in puzzles))
 
-    @app.get("/puzzles/{day}/{part}")
-    def puzzle_board(request: Request, day: int, part: int, view: str = "pb",
+    @app.get("/puzzles/{puzzle_id}")
+    def puzzle_board(request: Request, puzzle_id: int, view: str = "pb",
                      user: User = Depends(current_user), session: Session = Depends(get_session)):
-        puzzle = get_puzzle(session, day, part)
+        puzzle = get_puzzle(session, puzzle_id)
         view = "entries" if view == "entries" else "pb"
         return render(request, "puzzle.html", user, puzzle=puzzle, view=view,
                       rows=boards.board(session, puzzle, settings.runs, view))
 
     @app.get("/submit")
-    def submit_form(request: Request, day: int | None = None, part: int | None = None, entry: str = "",
+    def submit_form(request: Request, puzzle: int | None = None, entry: str = "",
                     user: User = Depends(current_user), session: Session = Depends(get_session)):
-        puzzles = session.scalars(select(Puzzle).order_by(Puzzle.day, Puzzle.part)).all()
-        return render(request, "submit.html", user, puzzles=puzzles, day=day, part=part, entry=entry, error=None)
+        return render(request, "submit.html", user, puzzles=puzzle_list(session), selected=puzzle, entry=entry,
+                      error=None)
 
     @app.post("/submit")
     async def submit(request: Request, user: User = Depends(current_user), session: Session = Depends(get_session)):
@@ -98,25 +144,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if length > settings.max_upload_mib << 20:
             raise HTTPException(413, f"upload larger than {settings.max_upload_mib} MiB")
         form = await request.form(max_files=settings.max_files + 1, max_fields=50)
-        puzzles = session.scalars(select(Puzzle).order_by(Puzzle.day, Puzzle.part)).all()
+        puzzles = puzzle_list(session)
         try:
-            day, part = (int(x) for x in str(form.get("puzzle", "")).split("-"))
+            selected = int(str(form.get("puzzle", "")))
         except ValueError:
-            day = part = None
+            selected = None
         entry_name = str(form.get("entry", "")).strip().lower()
         archive = form.get("archive")
         folder = [f for f in form.getlist("folder") if isinstance(f, UploadFile) and f.filename]
         limits = Limits.from_settings(settings)
 
         def fail(message, status=400):
-            return templates.TemplateResponse(request, "submit.html", {
-                "user": user, "puzzles": puzzles, "day": day, "part": part, "entry": entry_name,
-                "error": message}, status_code=status)
+            return render(request, "submit.html", user, status_code=status, puzzles=puzzles, selected=selected,
+                          entry=entry_name, error=message)
 
         try:
-            if day is None:
+            if selected is None or session.get(Puzzle, selected) is None:
                 raise UploadError("choose a puzzle")
-            puzzle = get_puzzle(session, day, part)
+            puzzle = get_puzzle(session, selected)
             with new_workspace() as temporary:
                 root = Path(temporary) / "project"
                 root.mkdir()
@@ -156,6 +201,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return render(request, "submission.html", user, submission=submission, entry=entry, result=result,
                       score=boards.submission_score(submission, settings.runs), visible=visible, files=files,
                       owner=entry.user_id == user.id, new=new, same=[s for s in same.split(",") if s],
+                      can_delete=can_delete(user, entry),
                       job=max(submission.jobs, key=lambda j: j.id) if submission.jobs else None)
 
     @app.get("/submissions/{submission_id}/source/{path:path}")
@@ -177,6 +223,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if entry is None:
             raise HTTPException(404)
         return render(request, "entry.html", user, entry=entry, owner=entry.user_id == user.id,
+                      can_delete=can_delete(user, entry),
                       history=boards.pb_history(entry, settings.runs))
 
     @app.post("/entries/{entry_id}/visibility")
@@ -190,10 +237,53 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session.commit()
         return RedirectResponse(f"/entries/{entry.id}", status_code=303)
 
+    def can_delete(user: User, entry: Entry) -> bool:
+        return user.is_admin or entry.user_id == user.id
+
+    def delete_submission(session: Session, submission: Submission) -> Entry | None:
+        """Remove a version with its jobs, results and samples. Returns the entry if it still exists."""
+        entry, tree = submission.entry, submission.tree_hash
+        for job in submission.jobs:
+            if job.result is not None:
+                for sample in job.result.samples:
+                    session.delete(sample)
+                session.delete(job.result)
+            session.delete(job)  # a worker still running it loses its lease and stops
+        session.delete(submission)
+        session.flush()
+        remaining = session.scalar(select(Submission.id).where(Submission.entry_id == entry.id).limit(1))
+        if remaining is None:
+            session.delete(entry)
+            entry = None
+        if session.scalar(select(Submission.id).where(Submission.tree_hash == tree).limit(1)) is None:
+            storage.blob_path(tree).unlink(missing_ok=True)
+        session.commit()
+        return entry
+
+    @app.post("/submissions/{submission_id}/delete")
+    def submission_delete(submission_id: int, user: User = Depends(current_user),
+                          session: Session = Depends(get_session)):
+        submission = session.get(Submission, submission_id)
+        if submission is None or not can_delete(user, submission.entry):
+            raise HTTPException(404)
+        entry = delete_submission(session, submission)
+        return RedirectResponse(f"/entries/{entry.id}" if entry else "/me", status_code=303)
+
+    @app.post("/entries/{entry_id}/delete")
+    def entry_delete(entry_id: int, user: User = Depends(current_user), session: Session = Depends(get_session)):
+        entry = session.get(Entry, entry_id)
+        if entry is None or not can_delete(user, entry):
+            raise HTTPException(404)
+        for submission in list(entry.submissions):
+            if delete_submission(session, submission) is None:
+                break
+        return RedirectResponse("/me", status_code=303)
+
     @app.get("/me")
     def my_entries(request: Request, user: User = Depends(current_user), session: Session = Depends(get_session)):
         entries = session.scalars(select(Entry).where(Entry.user_id == user.id)
-                                  .join(Puzzle).order_by(Puzzle.day, Puzzle.part, Entry.name)).all()
+                                  .join(Puzzle).order_by(Entry.name)).all()
+        entries = sorted(entries, key=lambda e: e.puzzle.sort_key)
         return render(request, "me.html", user, entries=entries,
                       best={e.id: min((s for _, s, _ in boards.pb_history(e, settings.runs) if s),
                                       key=lambda s: s.mean_ns, default=None) for e in entries})
@@ -202,29 +292,92 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/admin")
     def admin(request: Request, user: User = Depends(require_admin), session: Session = Depends(get_session)):
-        puzzles = session.scalars(select(Puzzle).order_by(Puzzle.day, Puzzle.part)).all()
+        puzzles = puzzle_list(session)
         jobs = session.scalars(select(Job).where(Job.state.in_(("held", "queued", "running")))
                                .order_by(Job.created_at)).all()
         recent = session.scalars(select(Job).where(Job.state.in_(("done", "failed")))
                                  .order_by(Job.finished_at.desc()).limit(20)).all()
-        return render(request, "admin.html", user, puzzles=puzzles, jobs=jobs, recent=recent, error=None)
+        workers = session.scalars(select(Worker).order_by(Worker.name)).all()
+        users = session.scalars(select(User).order_by(User.login)).all()
+        return render(request, "admin.html", user, puzzles=puzzles, jobs=jobs, recent=recent, error=None,
+                      workers=workers, online_seconds=settings.worker_online_seconds, now=now(), users=users,
+                      new_key=None)
+
+    def show_key(request, user, session, member: User, key: str):
+        """Re-render the admin page with a one-time key notice."""
+        page = admin(request, user, session)
+        page.context["new_key"] = (member, key)
+        return templates.TemplateResponse(request, "admin.html", page.context)
+
+    @app.post("/admin/users")
+    async def admin_create_user(request: Request, user: User = Depends(require_admin),
+                                session: Session = Depends(get_session)):
+        form = await request.form()
+        login = str(form.get("login") or "").strip()
+        if not LOGIN.match(login):
+            raise HTTPException(400, "name: letters, digits, '-' or '_', up to 39 characters")
+        if session.scalar(select(User).where(User.login == login)) is not None:
+            raise HTTPException(409, f"user {login!r} already exists")
+        member = User(login=login, display_name=str(form.get("display_name") or "").strip()[:200] or None,
+                      is_admin=form.get("admin") == "1")
+        session.add(member)
+        session.flush()
+        return show_key(request, user, session, member, issue_key(session, member))
+
+    @app.post("/admin/users/{user_id}/key")
+    def admin_reset_key(request: Request, user_id: int, user: User = Depends(require_admin),
+                        session: Session = Depends(get_session)):
+        member = session.get(User, user_id)
+        if member is None:
+            raise HTTPException(404)
+        return show_key(request, user, session, member, issue_key(session, member))
+
+    @app.post("/admin/users/{user_id}/disabled")
+    async def admin_disable_user(request: Request, user_id: int, user: User = Depends(require_admin),
+                                 session: Session = Depends(get_session)):
+        member = session.get(User, user_id)
+        if member is None or member.id == user.id:
+            raise HTTPException(400, "can't disable yourself")
+        member.disabled = (await request.form()).get("disabled") == "1"
+        if member.disabled:
+            issue_key(session, member)  # revoke the old key and sessions; re-enabling needs a new key
+        session.commit()
+        return RedirectResponse("/admin", status_code=303)
+
+    @app.post("/admin/puzzles/{puzzle_id}/anonymous")
+    async def admin_puzzle_anonymous(request: Request, puzzle_id: int, user: User = Depends(require_admin),
+                                     session: Session = Depends(get_session)):
+        puzzle = get_puzzle(session, puzzle_id)
+        puzzle.anonymous = (await request.form()).get("anonymous") == "1"
+        session.commit()
+        return RedirectResponse("/admin", status_code=303)
 
     @app.post("/admin/puzzles")
     async def admin_puzzle(request: Request, user: User = Depends(require_admin),
                            session: Session = Depends(get_session)):
         form = await request.form()
-        try:
-            day, part = int(form["day"]), int(form["part"])
-            if not (1 <= day <= 25 and part in (1, 2)):
-                raise ValueError
-        except (KeyError, ValueError):
-            raise HTTPException(400, "day must be 1-25 and part 1 or 2")
         kind = "generality" if form.get("kind") == "generality" else "official"
-        puzzle = session.scalar(select(Puzzle).where(Puzzle.day == day, Puzzle.part == part))
-        if puzzle is None:
-            puzzle = Puzzle(day=day, part=part)
+        title = str(form.get("title") or "").strip()
+        subtitle = str(form.get("subtitle") or "").strip() or None
+        target = str(form.get("puzzle") or "new")
+        if target == "new":
+            if not title or len(title) > 100:
+                raise HTTPException(400, "a new puzzle needs a title of up to 100 characters")
+            if session.scalar(select(Puzzle).where(Puzzle.title == title)) is not None:
+                raise HTTPException(409, f"a puzzle titled {title!r} already exists; pick it to update it")
+            puzzle = Puzzle(title=title, anonymous=form.get("anonymous") == "1")
             session.add(puzzle)
-        puzzle.title = str(form.get("title") or "").strip() or puzzle.title
+        else:
+            try:
+                puzzle = get_puzzle(session, int(target))
+            except ValueError:
+                raise HTTPException(400, "unknown puzzle")
+            if title and title != puzzle.title:
+                if session.scalar(select(Puzzle).where(Puzzle.title == title)) is not None:
+                    raise HTTPException(409, f"a puzzle titled {title!r} already exists")
+                puzzle.title = title[:100]
+        if "subtitle" in form:
+            puzzle.subtitle = subtitle
         input_file, expected_file = form.get("input"), form.get("expected")
         if isinstance(input_file, UploadFile) and input_file.filename:
             data = await input_file.read()
@@ -246,6 +399,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             session.flush()
             input_path, expected_path = storage.save_input(row.id, data, expected)
             row.input_path, row.expected_path = str(input_path.resolve()), str(expected_path.resolve())
+            row.input_sha256 = hashlib.sha256(data).hexdigest()
+            row.expected_sha256 = hashlib.sha256(expected).hexdigest()
         session.commit()
         return RedirectResponse("/admin", status_code=303)
 

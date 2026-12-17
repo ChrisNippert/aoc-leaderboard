@@ -1,45 +1,146 @@
-"""Worker daemon: claim jobs round robin, run prog-bench, store the raw report.
+"""Benchmark worker: pull jobs from the worker API, run prog-bench, push the raw report back.
 
-Run with: AOC_LB_CONFIG=config.toml uv run python -m aoc_leaderboard.runner
+The worker only makes outbound requests, so it can sit behind NAT and reach the cloud host
+through an SSH tunnel. It keeps no database; downloads are cached by content hash.
+
+Run with: AOC_RUNNER_CONFIG=runner.toml uv run python -m aoc_leaderboard.runner
 """
 
 import argparse
+import hashlib
 import json
 import logging
 import re
 import shlex
-import socket
+import shutil
 import subprocess
+import tarfile
+import threading
 import time
-from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import update
-from sqlalchemy.orm import Session
+import httpx
 
-from .config import Settings, load_settings
-from .db import init_db, make_engine
-from .models import Job, Result, Sample
-from .scheduler import claim, release_held
-from .storage import Storage
+from . import commands
+from .config import RunnerSettings, load_runner_settings
 
 log = logging.getLogger("aoc_leaderboard.runner")
 STAGE_FAILURE = re.compile(r"^(setup|fetch|prepare|benchmark) failed: (.*)$", re.MULTILINE)
 LOG_LIMIT = 256 * 1024
+VERSION = "1"
 
 
-def bench_command(settings: Settings, job: Job, workdir: Path, project: Path, manifest: Path | None) -> list[str]:
-    submission = job.submission
+class LeaseLost(Exception):
+    pass
+
+
+class Client:
+    def __init__(self, settings: RunnerSettings, http: httpx.Client | None = None):
+        self.http = http or httpx.Client(base_url=settings.api_url, timeout=60)
+        self.http.headers.update({"Authorization": f"Bearer {settings.token}", "X-Worker": settings.worker})
+
+    def claim(self, info: dict) -> dict | None:
+        response = self.http.post("/v1/claim", json=info)
+        response.raise_for_status()
+        return None if response.status_code == 204 else response.json()
+
+    def download(self, url: str, destination: Path, sha256: str | None = None) -> None:
+        temporary = destination.with_suffix(".part")
+        digest = hashlib.sha256()
+        with self.http.stream("GET", url) as response:
+            response.raise_for_status()
+            with temporary.open("wb") as out:
+                for chunk in response.iter_bytes():
+                    digest.update(chunk)
+                    out.write(chunk)
+        if sha256 and digest.hexdigest() != sha256:
+            temporary.unlink()
+            raise ValueError(f"checksum mismatch for {url}")
+        temporary.replace(destination)
+
+    def heartbeat(self, job_id: int) -> None:
+        response = self.http.post(f"/v1/jobs/{job_id}/heartbeat")
+        if response.status_code == 409:
+            raise LeaseLost(job_id)
+        response.raise_for_status()
+
+    def result(self, job_id: int, outcome: dict) -> None:
+        response = self.http.post(f"/v1/jobs/{job_id}/result", content=json.dumps(outcome),
+                                  headers={"Content-Type": "application/json"})
+        if response.status_code == 409:
+            raise LeaseLost(job_id)
+        response.raise_for_status()
+
+
+class Cache:
+    """Content-addressed download cache shared across jobs."""
+
+    def __init__(self, root: Path, client: Client):
+        self.root, self.client = root, client
+
+    def get(self, kind: str, sha256: str | None, url: str) -> Path:
+        if not sha256 or not re.fullmatch(r"[0-9a-f]{64}", sha256):
+            raise ValueError(f"missing or invalid {kind} checksum")
+        path = self.root / kind / sha256
+        if not path.is_file():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self.client.download(url, path, None if kind == "blobs" else sha256)
+        return path
+
+
+WRAPPER = ".aoc-prepare.sh"
+WRAPPER_SCRIPT = """#!/bin/bash
+# Added by the AoC runner. The build runs from a writable copy of the project inside the output
+# directory, so `make` and friends build in place and `run` is a path inside the project.
+# Fetched apt packages are installed first. The usual src/deps/out arguments are still passed.
+set -euo pipefail
+shopt -s nullglob
+src=$1 deps=$2 out=$3
+tar -C "$src" --exclude=./{wrapper} -cf - . | tar -C "$out" --no-overwrite-dir --no-same-owner -xf -
+debs=("$deps"/deb/*.deb)
+if (( ${{#debs[@]}} )); then
+    echo "aoc: installing ${{#debs[@]}} fetched package(s)"
+    if ! DEBIAN_FRONTEND=noninteractive dpkg -i "${{debs[@]}}" > /tmp/aoc-dpkg.log 2>&1; then
+        echo "aoc: package installation failed:"
+        tail -n 40 /tmp/aoc-dpkg.log
+        exit 1
+    fi
+    echo "aoc: packages installed"
+fi
+echo "aoc: building"
+cd "$out"
+{build}
+{finish}
+"""
+
+
+def add_prepare_wrapper(project: Path, prepare: str, run: str = "run") -> tuple[str, str]:
+    """Wrap the build (see WRAPPER_SCRIPT). Returns (prepare script, run target) to pass to bench."""
+    launcher = commands.launcher_script(run)
+    if launcher is not None:
+        finish = (f'printf %s {shlex.quote(launcher)} > "$out/{commands.LAUNCHER}"\n'
+                  f'chmod 755 "$out/{commands.LAUNCHER}"')
+    else:
+        # Folder uploads lose executable bits; make sure a plain run path is executable.
+        target = shlex.quote(commands.plain_path(run))
+        finish = f'if [ -f "$out"/{target} ]; then chmod a+rx "$out"/{target}; fi'
+    (project / WRAPPER).write_text(WRAPPER_SCRIPT.format(
+        wrapper=WRAPPER, build=commands.prepare_invocation(project, prepare), finish=finish))
+    return WRAPPER, commands.run_target(run)
+
+
+def bench_command(settings: RunnerSettings, job: dict, workdir: Path, project: Path,
+                  input_path: Path, expected_path: Path, manifest: Path | None) -> list[str]:
     command = [
         *shlex.split(settings.bench_command),
         "--work-dir", str(workdir / "bench"),
         "--project", str(project),
-        "--prepare", submission.prepare_script,
-        "--run", submission.run_path,
-        "--input", job.input.input_path,
-        "--expected", job.input.expected_path,
-        "--runs", str(settings.runs),
-        "--warmup", str(settings.warmup),
+        "--prepare", job.get("prepare_override") or job["prepare"],
+        "--run", job.get("run_override") or job["run"],
+        "--input", str(input_path),
+        "--expected", str(expected_path),
+        "--runs", str(int(job["runs"])),
+        "--warmup", str(int(job["warmup"])),
     ]
     if manifest is not None:
         command += ["--fetch", str(manifest)]
@@ -48,134 +149,128 @@ def bench_command(settings: Settings, job: Job, workdir: Path, project: Path, ma
     return command
 
 
-def render_manifest(settings: Settings, manifest: dict) -> str:
-    from .upload import load_fetch_manifest
+def run_bench(command: list[str], timeout: float, heartbeat, interval: float) -> tuple[int | None, str]:
+    """Run bench, heartbeating while it works. Returns (returncode or None on timeout, output)."""
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+        deadline, next_beat = time.monotonic() + timeout, time.monotonic() + interval
+        output = b""
 
-    return load_fetch_manifest(settings.prog_bench_dir).render_manifest(manifest)
+        def reader():
+            nonlocal output
+            for chunk in iter(lambda: process.stdout.read(65536), b""):
+                output = (output + chunk)[-LOG_LIMIT:]
+
+        thread = threading.Thread(target=reader, daemon=True)
+        thread.start()
+        try:
+            while process.poll() is None:
+                if time.monotonic() > deadline:
+                    process.kill()
+                    process.wait()
+                    thread.join(5)
+                    return None, output.decode(errors="replace")
+                if time.monotonic() >= next_beat:
+                    heartbeat()
+                    next_beat = time.monotonic() + interval
+                time.sleep(0.5)
+        except BaseException:
+            process.kill()
+            raise
+        thread.join(5)
+        return process.returncode, output.decode(errors="replace")
 
 
-def execute(settings: Settings, storage: Storage, job: Job) -> dict:
-    """Run bench for a job. Returns fields for a Result row (plus 'samples')."""
-    workdir = storage.job_dir(job.id)
-    storage.clean_job(job.id)
+def execute(settings: RunnerSettings, client: Client, job: dict) -> dict:
+    """Run one claimed job. Returns the outcome to upload."""
+    cache = Cache(settings.cache_dir, client)
+    workdir = settings.work_dir / f"job-{job['job_id']}"
+    shutil.rmtree(workdir, ignore_errors=True)
     workdir.mkdir(parents=True)
-    project = workdir / "project"
-    storage.extract_tree(job.submission.tree_hash, project)
-    manifest = None
-    if job.submission.manifest:
-        manifest = workdir / "dependencies.toml"
-        manifest.write_text(render_manifest(settings, job.submission.manifest))
-
-    command = bench_command(settings, job, workdir, project, manifest)
-    log.info("job %s: %s", job.id, shlex.join(command))
     try:
-        completed = subprocess.run(command, capture_output=True, text=True, errors="replace",
-                                   timeout=settings.job_timeout_seconds)
-        output, returncode = completed.stdout + completed.stderr, completed.returncode
-    except subprocess.TimeoutExpired as error:
-        output = ((error.stdout or b"").decode(errors="replace") if isinstance(error.stdout, bytes) else error.stdout or "")
-        return {"status": "harness_error", "failed_stage": None, "log": output[-LOG_LIMIT:],
-                "error": f"bench did not finish within {settings.job_timeout_seconds} s", "report": None}
-    except OSError as error:
-        return {"status": "harness_error", "failed_stage": None, "log": "",
-                "error": f"could not start bench: {error}", "report": None}
+        blob = cache.get("blobs", job["tree_hash"], f"/v1/blobs/{job['tree_hash']}")
+        project = workdir / "project"
+        project.mkdir()
+        with tarfile.open(blob, "r:gz") as archive:
+            archive.extractall(project, filter="data")
+        puzzle_input = job["input"]
+        input_path = cache.get("inputs", puzzle_input["input_sha256"], f"/v1/inputs/{puzzle_input['id']}/input")
+        expected_path = cache.get("inputs", puzzle_input["expected_sha256"],
+                                  f"/v1/inputs/{puzzle_input['id']}/expected")
+        prepare_override, run_override = add_prepare_wrapper(project, job["prepare"], job["run"])
+        job = {**job, "prepare_override": prepare_override, "run_override": run_override}
+        manifest = None
+        if job.get("manifest_toml"):
+            manifest = workdir / "dependencies.toml"
+            manifest.write_text(job["manifest_toml"])
 
-    report_path = workdir / "bench" / "results" / "result.json"
-    if report_path.is_file():
-        report = json.loads(report_path.read_text())
-        return {"status": report.get("status", "harness_error"), "failed_stage": None, "error": None,
-                "report": report, "log": output[-LOG_LIMIT:]}
-    failure = STAGE_FAILURE.findall(output)
-    stage, message = failure[-1] if failure else (None, f"bench exited {returncode} without a report")
-    return {"status": f"{stage}_failed" if stage else "harness_error", "failed_stage": stage,
-            "error": message, "report": None, "log": output[-LOG_LIMIT:]}
+        command = bench_command(settings, job, workdir, project, input_path, expected_path, manifest)
+        log.info("job %s: %s", job["job_id"], shlex.join(command))
+        interval = max(5.0, job.get("lease_seconds", 180) / 3)
+        try:
+            returncode, output = run_bench(command, settings.job_timeout_seconds,
+                                           lambda: client.heartbeat(job["job_id"]), interval)
+        except OSError as error:
+            return {"status": "harness_error", "error": f"could not start bench: {error}", "log": ""}
+        if returncode is None:
+            return {"status": "harness_error", "log": output,
+                    "error": f"bench did not finish within {settings.job_timeout_seconds} s"}
 
-
-def _int(value):
-    return value if type(value) is int else None
-
-
-def samples_from_report(report: dict | None) -> list[Sample]:
-    if not report:
-        return []
-    groups = [("verification", [report["verification"]] if report.get("verification") else [])]
-    groups += [(phase, report.get(f"{phase}_runs") or []) for phase in ("warmup", "measured", "baseline")]
-    samples = []
-    for phase, runs in groups:
-        for idx, run in enumerate(runs):
-            usage, host = run.get("rusage") or {}, run.get("host") or {}
-            samples.append(Sample(
-                phase=phase, idx=idx, status=str(run.get("status", "unknown"))[:40],
-                wall_time_ns=_int(run.get("wall_time_ns")),
-                user_time_ns=_int(usage.get("user_time_ns")),
-                system_time_ns=_int(usage.get("system_time_ns")),
-                max_rss_kib=_int(usage.get("max_rss_kib")),
-                host_wall_time_ns=_int(host.get("wall_time_ns")),
-            ))
-    return samples
+        report_path = workdir / "bench" / "results" / "result.json"
+        if report_path.is_file():
+            report = json.loads(report_path.read_text())
+            return {"status": report.get("status", "harness_error"), "report": report, "log": output}
+        failure = STAGE_FAILURE.findall(output)
+        if failure:
+            stage, message = failure[-1]
+            return {"status": f"{stage}_failed", "failed_stage": stage, "error": message, "log": output}
+        return {"status": "harness_error", "error": f"bench exited {returncode} without a report", "log": output}
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
 
 
-def record(session: Session, job: Job, outcome: dict) -> Result:
-    report = outcome["report"]
-    image = (report or {}).get("runner_image_id") or ""
-    result = Result(
-        job=job, status=outcome["status"][:40], failed_stage=outcome["failed_stage"], error=outcome["error"],
-        log=outcome["log"], report=report,
-        rootfs_sha256=image.removeprefix("sha256:") or None,
-        samples=samples_from_report(report),
-    )
-    session.add(result)
-    job.state = "done" if report is not None else "failed"
-    job.finished_at = datetime.now(UTC)
-    session.commit()
-    return result
-
-
-def recover(session: Session, worker: str) -> None:
-    """Requeue jobs this worker was running when it stopped."""
-    session.execute(update(Job).where(Job.state == "running", Job.worker == worker)
-                    .values(state="queued", worker=None, claimed_at=None))
-    session.commit()
-
-
-def run_once(session: Session, settings: Settings, storage: Storage, worker: str, last_user: int | None):
-    release_held(session, settings.max_queued_per_user)
-    job = claim(session, worker, last_user)
+def run_once(settings: RunnerSettings, client: Client) -> dict | None:
+    job = client.claim({"runner_version": VERSION, "bench_command": settings.bench_command,
+                        "local": settings.bench_local})
     if job is None:
-        return None, last_user
-    user_id = job.submission.entry.user_id
+        return None
     try:
-        outcome = execute(settings, storage, job)
-    except Exception as error:  # keep the daemon alive; the job is marked failed
-        log.exception("job %s crashed the runner", job.id)
-        outcome = {"status": "harness_error", "failed_stage": None, "error": f"runner error: {error}",
-                   "report": None, "log": ""}
-    result = record(session, job, outcome)
-    storage.clean_job(job.id)
-    log.info("job %s finished: %s", job.id, result.status)
-    return result, user_id
+        outcome = execute(settings, client, job)
+    except LeaseLost:
+        log.warning("job %s: lease lost, dropping it", job["job_id"])
+        return {"job_id": job["job_id"], "status": "lease_lost"}
+    except Exception as error:  # keep the daemon alive; report the failure
+        log.exception("job %s crashed the runner", job["job_id"])
+        outcome = {"status": "harness_error", "error": f"runner error: {error}", "log": ""}
+    try:
+        client.result(job["job_id"], outcome)
+    except LeaseLost:
+        log.warning("job %s: lease expired before the result was accepted", job["job_id"])
+    log.info("job %s finished: %s", job["job_id"], outcome["status"])
+    return {"job_id": job["job_id"], **outcome}
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true", help="run at most one job, then exit")
-    parser.add_argument("--worker", default=socket.gethostname())
-    parser.add_argument("--poll", type=float, default=5.0)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    settings = load_settings()
-    storage = Storage(settings.data_dir)
-    maker = init_db(make_engine(settings.database_url))
-    last_user = None
-    with maker() as session:
-        recover(session, args.worker)
+    settings = load_runner_settings()
+    if not settings.token:
+        parser.error("runner config needs a token")
+    client = Client(settings)
+    backoff = settings.poll_seconds
     while True:
-        with maker() as session:
-            result, last_user = run_once(session, settings, storage, args.worker, last_user)
+        try:
+            outcome = run_once(settings, client)
+            backoff = settings.poll_seconds
+        except httpx.HTTPError as error:
+            # Tunnel down or cloud unreachable: retry with backoff, up to 5 minutes.
+            log.warning("worker API unreachable: %s", error)
+            outcome, backoff = None, min(backoff * 2, 300)
         if args.once:
             return
-        if result is None:
-            time.sleep(args.poll)
+        if outcome is None:
+            time.sleep(backoff)
 
 
 if __name__ == "__main__":

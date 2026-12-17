@@ -1,11 +1,18 @@
-"""Round-robin job selection across users, so one heavy submitter can't starve others."""
+"""Job queue: round-robin selection across users, leases and held-job promotion."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from .models import Entry, Job, Submission
+
+MAX_ATTEMPTS = 3
+
+
+def now() -> datetime:
+    """Naive UTC, matching how SQLite stores datetimes."""
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 def pick_next(queued: list[tuple[int, int]], last_user: int | None) -> int | None:
@@ -24,8 +31,22 @@ def pick_next(queued: list[tuple[int, int]], last_user: int | None) -> int | Non
     return oldest[(following or users)[0]]
 
 
-def claim(session: Session, worker: str, last_user: int | None) -> Job | None:
-    """Atomically move the round-robin pick from queued to running."""
+def last_claimed_user(session: Session) -> int | None:
+    """The round-robin cursor: owner of the most recently claimed job. Stateless across restarts."""
+    return session.scalar(
+        select(Entry.user_id)
+        .join(Submission, Submission.entry_id == Entry.id)
+        .join(Job, Job.submission_id == Submission.id)
+        .where(Job.claimed_at.is_not(None))
+        .order_by(Job.claimed_at.desc(), Job.id.desc())
+        .limit(1)
+    )
+
+
+def claim(session: Session, worker: str, lease_seconds: int, last_user: int | None = None) -> Job | None:
+    """Atomically move the round-robin pick from queued to running under a lease."""
+    if last_user is None:
+        last_user = last_claimed_user(session)
     rows = session.execute(
         select(Job.id, Entry.user_id)
         .join(Submission, Job.submission_id == Submission.id)
@@ -36,13 +57,39 @@ def claim(session: Session, worker: str, last_user: int | None) -> Job | None:
     job_id = pick_next([(row[0], row[1]) for row in rows], last_user)
     if job_id is None:
         return None
+    current = now()
     claimed = session.execute(
         update(Job)
         .where(Job.id == job_id, Job.state == "queued")
-        .values(state="running", worker=worker, claimed_at=datetime.now(UTC))
+        .values(state="running", worker=worker, claimed_at=current,
+                lease_expires_at=current + timedelta(seconds=lease_seconds), attempts=Job.attempts + 1)
     ).rowcount
     session.commit()
     return session.get(Job, job_id) if claimed else None
+
+
+def extend_lease(session: Session, job_id: int, worker: str, lease_seconds: int) -> bool:
+    extended = session.execute(
+        update(Job)
+        .where(Job.id == job_id, Job.state == "running", Job.worker == worker)
+        .values(lease_expires_at=now() + timedelta(seconds=lease_seconds))
+    ).rowcount
+    session.commit()
+    return bool(extended)
+
+
+def expire_leases(session: Session) -> list[int]:
+    """Requeue running jobs whose worker stopped heartbeating; give up after MAX_ATTEMPTS."""
+    expired = session.scalars(
+        select(Job).where(Job.state == "running", Job.lease_expires_at < now())
+    ).all()
+    for job in expired:
+        job.worker = job.lease_expires_at = None
+        job.state = "failed" if job.attempts >= MAX_ATTEMPTS else "queued"
+        if job.state == "failed":
+            job.finished_at = now()
+    session.commit()
+    return [job.id for job in expired]
 
 
 def release_held(session: Session, max_queued_per_user: int) -> None:

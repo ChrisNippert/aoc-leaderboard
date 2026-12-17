@@ -62,7 +62,7 @@ def session():
 
 
 def make_jobs(session, counts: dict[str, int], state="queued"):
-    puzzle = Puzzle(day=1, part=1)
+    puzzle = Puzzle(title="1-1")
     pin = PuzzleInput(puzzle=puzzle, kind="official", input_path="i", expected_path="e")
     session.add_all([puzzle, pin])
     users = {}
@@ -80,7 +80,7 @@ def make_jobs(session, counts: dict[str, int], state="queued"):
 def test_claim_alternates_between_users(session):
     make_jobs(session, {"heavy": 3, "light": 1})
     order, last = [], None
-    while (job := claim(session, "w1", last)) is not None:
+    while (job := claim(session, "w1", 60, last)) is not None:
         last = job.submission.entry.user_id
         order.append(job.submission.entry.user.login)
     assert order == ["heavy", "light", "heavy", "heavy"]
@@ -117,7 +117,7 @@ def test_tree_hash_rejects_symlinks(tmp_path):
 # --- auth ---
 
 def client(**overrides):
-    return TestClient(create_app(Settings(database_url="sqlite://", **overrides)))
+    return TestClient(create_app(Settings(database_url="sqlite://", auth_mode="proxy", **overrides)))
 
 
 def test_requires_identity_header():
@@ -140,3 +140,32 @@ def test_proxy_secret_enforced():
 
 def test_rejects_malformed_login():
     assert client().get("/", headers={"X-Forwarded-User": "../etc"}).status_code == 401
+
+
+def test_claim_cursor_survives_restart(session):
+    make_jobs(session, {"heavy": 3, "light": 1})
+    first = claim(session, "w1", 60)  # no explicit cursor: derived from the last claimed job
+    second = claim(session, "w1", 60)
+    assert first.submission.entry.user.login == "heavy"
+    assert second.submission.entry.user.login == "light"
+
+
+def test_expired_lease_requeues_then_fails(session):
+    from datetime import timedelta
+
+    from aoc_leaderboard.scheduler import MAX_ATTEMPTS, expire_leases, extend_lease, now
+
+    make_jobs(session, {"a": 1})
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        job = claim(session, "w1", 60)
+        assert job.attempts == attempt
+        assert extend_lease(session, job.id, "w1", 60) and not extend_lease(session, job.id, "w2", 60)
+        job.lease_expires_at = now() - timedelta(seconds=1)
+        session.commit()
+        assert expire_leases(session) == [job.id]
+    assert job.state == "failed"
+
+
+def test_puzzle_natural_sort():
+    titles = ["10-1", "2-2", "2-1", "1-1", "bonus"]
+    assert [t for t in sorted(titles, key=lambda t: Puzzle(title=t).sort_key)] == ["1-1", "2-1", "2-2", "10-1", "bonus"]

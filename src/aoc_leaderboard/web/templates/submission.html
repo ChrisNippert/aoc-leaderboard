@@ -4,7 +4,7 @@
 {% set busy = job and job.state in ("held", "queued", "running") %}
 <div {% if busy %}hx-get="/submissions/{{ submission.id }}" hx-trigger="every 5s" hx-select="main" hx-target="main" hx-swap="outerHTML"{% endif %}>
 <h2><a href="/entries/{{ entry.id }}">{{ entry.name }}</a> v{{ submission.version }}
-  <span class="muted">· {{ entry.user.login }} · <a href="/puzzles/{{ entry.puzzle.day }}/{{ entry.puzzle.part }}">day {{ entry.puzzle.day }} part {{ entry.puzzle.part }}</a></span></h2>
+  <span class="muted">· {{ name(entry.user, entry.puzzle) }} · <a href="/puzzles/{{ entry.puzzle.id }}">{{ entry.puzzle.title }}</a></span></h2>
 
 {% if new %}<div class="card">Submitted. {% if same %}Note: the same code is also in your entr{{ "ies" if same|length > 1 else "y" }} {{ same|join(", ") }}.{% endif %}</div>{% endif %}
 
@@ -19,9 +19,16 @@
     No result yet.
   {% endif %}
   <div class="muted">Language: {{ submission.language or "?" }} · build <code>{{ submission.prepare_script }}</code> · run <code>{{ submission.run_path }}</code> · tree {{ submission.tree_hash[:12] }}</div>
+  <div style="margin-top:8px">
   {% if user.is_admin %}
-  <form method="post" action="/admin/submissions/{{ submission.id }}/rerun" style="margin-top:8px"><button>Rerun</button></form>
+  <form method="post" action="/admin/submissions/{{ submission.id }}/rerun" class="inline"><button>Rerun</button></form>
   {% endif %}
+  {% if can_delete %}
+  <form method="post" action="/submissions/{{ submission.id }}/delete" class="inline"
+        onsubmit="return confirm('Delete v{{ submission.version }} of {{ entry.name }}? Its results are removed from the leaderboard. This cannot be undone.')">
+    <button class="danger">Delete this version</button></form>
+  {% endif %}
+  </div>
 </div>
 
 {% if result and result.samples %}

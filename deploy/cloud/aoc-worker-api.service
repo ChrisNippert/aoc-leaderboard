@@ -1,0 +1,25 @@
+# /etc/systemd/system/aoc-worker-api.service
+# Localhost only. Workers reach it through `ssh -L` tunnels they open.
+[Unit]
+Description=AoC leaderboard worker API
+After=network.target
+
+[Service]
+Type=simple
+User=aoc
+Group=aoc
+WorkingDirectory=/srv/aoc-leaderboard
+Environment=AOC_LB_CONFIG=/srv/aoc-leaderboard/config.toml
+ExecStart=/srv/aoc-leaderboard/.venv/bin/uvicorn --factory aoc_leaderboard.worker_api:create_app \
+    --host 127.0.0.1 --port 9001
+Restart=on-failure
+RestartSec=3
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/srv/aoc-leaderboard/data
+
+[Install]
+WantedBy=multi-user.target

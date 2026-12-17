@@ -5,26 +5,81 @@
 
 <h3>Puzzles</h3>
 <div class="scroll"><table>
-  <tr><th>Puzzle</th><th>Title</th><th>Inputs</th></tr>
+  <tr><th>Title</th><th>Subtitle</th><th>Inputs</th><th>Names</th></tr>
   {% for p in puzzles %}
-  <tr><td>Day {{ p.day }} part {{ p.part }}</td><td>{{ p.title or "" }}</td>
-      <td>{% for i in p.inputs %}{{ i.kind }} #{{ i.id }}{% if not loop.last %}, {% endif %}{% else %}<span class="bad">none</span>{% endfor %}</td></tr>
+  <tr><td><a href="/puzzles/{{ p.id }}">{{ p.title }}</a></td><td>{{ p.subtitle or "" }}</td>
+      <td>{% for i in p.inputs %}{{ i.kind }} #{{ i.id }}{% if not loop.last %}, {% endif %}{% else %}<span class="bad">none</span>{% endfor %}</td>
+      <td><form method="post" action="/admin/puzzles/{{ p.id }}/anonymous" class="inline">
+        {{ "anonymous" if p.anonymous else "shown" }}
+        <input type="hidden" name="anonymous" value="{{ '0' if p.anonymous else '1' }}">
+        <button class="link">{{ "show names" if p.anonymous else "make anonymous" }}</button></form></td></tr>
   {% endfor %}
 </table></div>
 
 <form method="post" action="/admin/puzzles" enctype="multipart/form-data" class="card">
   <strong>Add or update a puzzle</strong>
-  <div>
-    <label>Day <input type="text" name="day" size="3" required></label>
-    <label>Part <select name="part"><option>1</option><option>2</option></select></label>
-    <label>Title (optional) <input type="text" name="title"></label>
-  </div>
+  <label>Puzzle
+    <select name="puzzle">
+      <option value="new">New puzzle</option>
+      {% for p in puzzles %}<option value="{{ p.id }}">Update {{ p.title }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Title <input type="text" name="title" maxlength="100" placeholder="e.g. 1-1"></label>
+  <label>Subtitle (optional) <input type="text" name="subtitle" maxlength="200"></label>
+  <div class="muted">When updating, leave the title empty to keep it. An empty subtitle clears it.</div>
+  <label><input type="checkbox" name="anonymous" value="1"> Anonymous board (new puzzles only; toggle existing ones in the table)</label>
   <label>Input file <input type="file" name="input"></label>
   <label>Expected answer: file <input type="file" name="expected"> or text <input type="text" name="expected_text"></label>
   <label>Kind <select name="kind"><option value="official">official (replaces the current one)</option><option value="generality">generality (extra check input)</option></select></label>
-  <p class="muted">Inputs and answers are stored privately and never shown to users. Leave the files empty to change only the title.</p>
+  <p class="muted">Inputs and answers are stored privately and never shown to users. Leave the files empty to change only the title or subtitle.</p>
   <button>Save</button>
 </form>
+
+<h3>Users</h3>
+{% if new_key %}{% set member, key = new_key %}
+<div class="card">
+  Access key for <strong>{{ member.login }}</strong>. It is shown only once, so copy it now:
+  <pre>{{ key }}</pre>
+  They sign in at <code>/login</code> with it. Issuing a new key signs them out everywhere.
+</div>
+{% endif %}
+<div class="scroll"><table>
+  <tr><th>Name</th><th>Display name</th><th>Role</th><th>Key</th><th></th></tr>
+  {% for u in users %}
+  <tr class="{{ 'muted' if u.disabled }}">
+    <td>{{ u.login }}</td><td>{{ u.display_name or "" }}</td>
+    <td>{{ "admin" if u.is_admin else "" }}{{ " disabled" if u.disabled }}</td>
+    <td>{{ "issued" if u.key_hash else "none" }}</td>
+    <td>
+      <form method="post" action="/admin/users/{{ u.id }}/key" class="inline"><button class="link">{{ "new key" if u.key_hash else "issue key" }}</button></form>
+      {% if u.id != user.id %}
+      · <form method="post" action="/admin/users/{{ u.id }}/disabled" class="inline">
+          <input type="hidden" name="disabled" value="{{ '0' if u.disabled else '1' }}">
+          <button class="link">{{ "enable" if u.disabled else "disable" }}</button></form>
+      {% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+</table></div>
+<form method="post" action="/admin/users" class="card">
+  <strong>Invite someone</strong>
+  <label>Name <input type="text" name="login" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,38}" placeholder="e.g. alice"></label>
+  <label>Display name (optional) <input type="text" name="display_name" maxlength="200"></label>
+  <label><input type="checkbox" name="admin" value="1"> Admin</label>
+  <button>Create and show key</button>
+</form>
+
+<h3>Workers</h3>
+{% if workers %}
+<div class="scroll"><table>
+  <tr><th>Worker</th><th>Status</th><th>Last seen (UTC)</th><th>Info</th></tr>
+  {% for w in workers %}{% set online = w.last_seen_at and (now - w.last_seen_at).total_seconds() < online_seconds %}
+  <tr><td>{{ w.name }}</td><td class="{{ 'ok' if online else 'bad' }}">{{ "online" if online else "offline" }}</td>
+      <td class="muted">{{ w.last_seen_at.strftime("%Y-%m-%d %H:%M:%S") if w.last_seen_at else "never" }}</td>
+      <td class="muted">{% for k, v in (w.info or {}).items() %}{{ k }}={{ v }} {% endfor %}</td></tr>
+  {% endfor %}
+</table></div>
+{% else %}<p class="muted">No worker has connected yet.</p>{% endif %}
 
 <h3>Queue</h3>
 {% if jobs %}

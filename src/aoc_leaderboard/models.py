@@ -1,5 +1,6 @@
 """Database schema. Raw prog-bench reports are the source of truth; scores are derived."""
 
+import re
 from datetime import UTC, datetime
 
 from sqlalchemy import JSON, BigInteger, ForeignKey, String, UniqueConstraint
@@ -17,21 +18,42 @@ class Base(DeclarativeBase):
 class User(Base):
     __tablename__ = "users"
     id: Mapped[int] = mapped_column(primary_key=True)
-    login: Mapped[str] = mapped_column(String(100), unique=True)  # GitHub login from the proxy
+    login: Mapped[str] = mapped_column(String(100), unique=True)  # key-mode name, or GitHub login from the proxy
     display_name: Mapped[str | None] = mapped_column(String(200))
     is_admin: Mapped[bool] = mapped_column(default=False)
+    # Key mode: sha256 of the user's access key. The key itself is shown once and never stored.
+    key_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    disabled: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class LoginSession(Base):
+    """Key-mode browser session. The cookie holds a random token; only its hash is stored."""
+
+    __tablename__ = "login_sessions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    expires_at: Mapped[datetime]
+    user: Mapped[User] = relationship()
 
 
 class Puzzle(Base):
     __tablename__ = "puzzles"
-    __table_args__ = (UniqueConstraint("day", "part"),)
     id: Mapped[int] = mapped_column(primary_key=True)
-    day: Mapped[int]
-    part: Mapped[int]
-    title: Mapped[str | None] = mapped_column(String(200))
+    title: Mapped[str] = mapped_column(String(100), unique=True)  # e.g. "1-1"
+    subtitle: Mapped[str | None] = mapped_column(String(200))
+    # Hide participants' names on this puzzle's board (admins and the owner still see them).
+    anonymous: Mapped[bool] = mapped_column(default=False)
     open_at: Mapped[datetime | None]
     inputs: Mapped[list["PuzzleInput"]] = relationship(back_populates="puzzle")
+
+    @property
+    def sort_key(self) -> tuple:
+        """Natural order, so "2-1" sorts before "10-1"."""
+        return tuple((0, int(part), "") if part.isdigit() else (1, 0, part.lower())
+                     for part in re.split(r"(\d+)", self.title) if part)
 
 
 class PuzzleInput(Base):
@@ -43,7 +65,21 @@ class PuzzleInput(Base):
     kind: Mapped[str] = mapped_column(String(20))  # "official" or "generality"
     input_path: Mapped[str] = mapped_column(String(500))
     expected_path: Mapped[str] = mapped_column(String(500))
+    # Workers cache inputs by these digests.
+    input_sha256: Mapped[str | None] = mapped_column(String(64))
+    expected_sha256: Mapped[str | None] = mapped_column(String(64))
     puzzle: Mapped[Puzzle] = relationship(back_populates="inputs")
+
+
+class Worker(Base):
+    """A benchmark machine that pulls jobs through the worker API."""
+
+    __tablename__ = "workers"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), unique=True)
+    last_seen_at: Mapped[datetime | None]
+    # Free-form details the worker reports (runner version, bench command).
+    info: Mapped[dict | None] = mapped_column(JSON)
 
 
 class Entry(Base):
@@ -91,6 +127,9 @@ class Job(Base):
     worker: Mapped[str | None] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     claimed_at: Mapped[datetime | None]
+    # A running job returns to the queue if the worker stops heartbeating.
+    lease_expires_at: Mapped[datetime | None]
+    attempts: Mapped[int] = mapped_column(default=0)
     finished_at: Mapped[datetime | None]
     submission: Mapped[Submission] = relationship(back_populates="jobs")
     input: Mapped[PuzzleInput] = relationship()

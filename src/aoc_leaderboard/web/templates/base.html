@@ -30,15 +30,21 @@
     input[type=text], select, textarea { font: inherit; padding: 4px; max-width: 100%; }
     button { font: inherit; padding: 4px 12px; cursor: pointer; }
     .scroll { overflow-x: auto; }
+    button.link { background: none; border: none; color: var(--accent); padding: 0; text-decoration: underline; }
+    .inline { display: inline; margin: 0; }
+    button.danger { color: var(--bad); border: 1px solid var(--bad); background: none; }
   </style>
 </head>
 <body>
   <header>
     <h1><a href="/">AoC Leaderboard</a></h1>
+    {% if user %}
     <nav>
       <a href="/submit">Submit</a><a href="/me">My entries</a>{% if user.is_admin %}<a href="/admin">Admin</a>{% endif %}
-      <span class="muted">{{ user.login }}{% if user.is_admin %} (admin){% endif %}</span>
+      <span class="muted">{{ user.display_name or user.login }}{% if user.is_admin %} (admin){% endif %}</span>
+      {% if auth_mode == "keys" %}<form method="post" action="/logout" style="display:inline"><button class="link">Sign out</button></form>{% endif %}
     </nav>
+    {% endif %}
   </header>
   <main>{% block content %}{% endblock %}</main>
 </body>

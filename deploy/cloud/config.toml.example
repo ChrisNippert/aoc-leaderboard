@@ -1,0 +1,16 @@
+# /srv/aoc-leaderboard/config.toml (cloud host)
+database_url = "sqlite:///data/leaderboard.db"
+data_dir = "data"
+identity_header = "X-Forwarded-User"   # proxy mode only
+auth_mode = "keys"                # invite-only access keys; "proxy" to trust oauth2-proxy headers
+secret_key = "REPLACE_ME"         # python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
+cookie_secure = true              # false only for plain-HTTP development
+admin_users = ["your-github-login"]
+max_queued_per_user = 10
+runs = 10
+warmup = 0
+max_upload_mib = 50          # keep nginx client_max_body_size >= this
+
+# Worker name -> token. Generate: python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
+[worker_tokens]
+home = "REPLACE_ME"

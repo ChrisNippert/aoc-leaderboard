@@ -1,7 +1,9 @@
 """Turn an uploaded project (archive or browser folder upload) into a stored, versioned submission."""
 
-import importlib.util
+import fnmatch
+import os
 import re
+import shutil
 import stat
 import tarfile
 import tempfile
@@ -13,10 +15,12 @@ from pathlib import Path, PurePosixPath
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from . import commands
 from .config import Settings
 from .models import Entry, Job, Puzzle, PuzzleInput, Submission, User
 from .storage import Storage
 from .treehash import IGNORED_DIRS, tree_hash
+from .vendor import fetch_manifest
 
 ENTRY_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 LANGUAGE = re.compile(r"^[A-Za-z0-9+#._ -]{1,40}$")
@@ -116,6 +120,67 @@ def unpack_archive(archive: Path, filename: str, destination: Path, limits: Limi
         raise UploadError("upload contains no files")
 
 
+def reject_binaries(root: Path) -> None:
+    """Submissions are built from source on the worker; compiled ELF files would bypass that."""
+    found = []
+    for path in sorted(root.rglob("*")):
+        if path.is_file():
+            with path.open("rb") as file:
+                if file.read(4) == b"\x7fELF":
+                    found.append(path.relative_to(root).as_posix())
+    if found:
+        shown = ", ".join(found[:10]) + (" …" if len(found) > 10 else "")
+        raise UploadError(f"remove compiled binaries before uploading, or list them under ignore in "
+                          f"submission.toml (everything is built from source on the worker): {shown}")
+
+
+def _ignored(relative: str, is_dir: bool, patterns: list[str]) -> bool:
+    name = relative.rsplit("/", 1)[-1]
+    for pattern in patterns:
+        directory_only = pattern.endswith("/")
+        pattern = pattern.strip("/")
+        if directory_only and not is_dir:
+            continue
+        target = relative if "/" in pattern else name
+        if fnmatch.fnmatchcase(target, pattern):
+            return True
+    return False
+
+
+def apply_ignore(root: Path, patterns: list[str]) -> list[str]:
+    """Delete paths matching gitignore-style patterns. Returns what was removed."""
+    removed = []
+    for directory, dirnames, filenames in os.walk(root, topdown=True):
+        base = Path(directory)
+        for name in list(dirnames):
+            relative = (base / name).relative_to(root).as_posix()
+            if _ignored(relative, True, patterns):
+                shutil.rmtree(base / name)
+                dirnames.remove(name)
+                removed.append(relative + "/")
+        for name in filenames:
+            relative = (base / name).relative_to(root).as_posix()
+            if _ignored(relative, False, patterns):
+                (base / name).unlink()
+                removed.append(relative)
+    return removed
+
+
+def read_ignore(root: Path) -> list[str]:
+    path = root / "submission.toml"
+    if not path.is_file():
+        return []
+    try:
+        patterns = tomllib.loads(path.read_text()).get("ignore", [])
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+        raise UploadError(f"submission.toml: {error}") from error
+    if not isinstance(patterns, list) or not all(isinstance(p, str) and p.strip("/") for p in patterns):
+        raise UploadError("submission.toml: ignore must be a list of path patterns")
+    if len(patterns) > 100:
+        raise UploadError("submission.toml: at most 100 ignore patterns")
+    return patterns
+
+
 def write_folder(files: list[tuple[str, bytes]], destination: Path, limits: Limits) -> None:
     writer = _Writer(destination, limits)
     for name, data in files:
@@ -134,16 +199,6 @@ def strip_wrapper(root: Path) -> Path:
             return root
 
 
-def load_fetch_manifest(prog_bench_dir: Path):
-    path = Path(prog_bench_dir) / "tools" / "fetch_manifest.py"
-    spec = importlib.util.spec_from_file_location("prog_bench_fetch_manifest", path)
-    if spec is None or not path.is_file():
-        raise RuntimeError(f"fetch_manifest.py not found at {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 @dataclass
 class ProjectInfo:
     prepare: str
@@ -152,22 +207,27 @@ class ProjectInfo:
     manifest: dict | None
 
 
-def inspect_project(root: Path, prog_bench_dir: Path) -> ProjectInfo:
+def inspect_project(root: Path) -> ProjectInfo:
     config = {}
     if (root / "submission.toml").is_file():
         try:
             config = tomllib.loads((root / "submission.toml").read_text())
         except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
             raise UploadError(f"submission.toml: {error}") from error
-    prepare = config.get("prepare", "prepare.sh")
-    run = config.get("run", "run")
-    for key, value in (("prepare", prepare), ("run", run)):
-        if not isinstance(value, str):
-            raise UploadError(f"submission.toml: {key} must be a string")
-        relative = _safe_relative(value)
-        if relative is None or str(relative) != value:
-            raise UploadError(f"submission.toml: {key} must be a plain relative path")
-    if not (root / prepare).is_file():
+    unknown = set(config) - {"prepare", "run", "language", "apt", "oci", "files", "ignore"}
+    if unknown:
+        raise UploadError(f"submission.toml: unknown key(s) {', '.join(sorted(unknown))}; "
+                          "allowed: prepare, run, language, apt, oci, files, ignore")
+    try:
+        prepare = commands.validate("prepare", config.get("prepare", "prepare.sh"))
+        run = commands.validate("run", config.get("run", "run"))
+    except ValueError as error:
+        raise UploadError(f"submission.toml: {error}") from error
+    if "prepare" not in config and not (root / "prepare.sh").is_file():
+        raise UploadError("no build step: add prepare.sh, or set prepare in submission.toml "
+                          '(a script in the project or a command like "make")')
+    path = commands.plain_path(prepare)
+    if path is not None and ("/" in path or path.endswith(".sh")) and not (root / path).is_file():
         raise UploadError(f"build script {prepare!r} not found in the project")
 
     extras = {}
@@ -176,8 +236,14 @@ def inspect_project(root: Path, prog_bench_dir: Path) -> ProjectInfo:
             extras = tomllib.loads((root / "downloads.toml").read_text())
         except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
             raise UploadError(f"downloads.toml: {error}") from error
+    # apt/oci/files may live in submission.toml or downloads.toml (not both for the same key).
+    for key in ("apt", "oci", "files"):
+        if key in config:
+            if key in extras:
+                raise UploadError(f"{key} is set in both submission.toml and downloads.toml")
+            extras[key] = config[key]
     try:
-        manifest = load_fetch_manifest(prog_bench_dir).discover_manifest(root, extras=extras) or None
+        manifest = fetch_manifest.discover_manifest(root, extras=extras) or None
     except ValueError as error:
         raise UploadError(f"dependency manifest: {error}") from error
 
@@ -207,7 +273,9 @@ def create_submission(
     if not ENTRY_NAME.match(entry_name):
         raise UploadError("entry name: lowercase letters, digits, '.', '_' or '-', up to 64 characters")
     root = strip_wrapper(project_root)
-    info = inspect_project(root, settings.prog_bench_dir)
+    apply_ignore(root, read_ignore(root))
+    reject_binaries(root)
+    info = inspect_project(root)
     digest = tree_hash(root)
 
     entry = session.scalar(select(Entry).where(

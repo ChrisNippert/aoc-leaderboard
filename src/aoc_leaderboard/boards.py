@@ -73,8 +73,8 @@ def board(session: Session, puzzle: Puzzle, runs: int, view: str = "pb") -> list
 def standings(session: Session, runs: int):
     boards = {}
     for puzzle in session.scalars(select(Puzzle)).all():
-        pbs = best_by(scored_submissions(session, puzzle, runs), lambda s: s.user)
-        boards[(puzzle.day, puzzle.part)] = {user: item.score for user, item in pbs.items()}
+        pbs = best_by(scored_submissions(session, puzzle, runs), lambda s: s.submission.entry.user)
+        boards[puzzle.id] = {user: item.score for user, item in pbs.items()}
     return overall(boards)
 
 

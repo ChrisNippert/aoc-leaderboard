@@ -1,0 +1,9 @@
+#!/bin/sh
+# Copy fetch_manifest.py from a prog-bench checkout (default ../prog-bench) into the package.
+set -eu
+src=${1:-"$(dirname "$0")/../../prog-bench"}
+dest="$(dirname "$0")/../src/aoc_leaderboard/vendor/fetch_manifest.py"
+commit=$(git -C "$src" rev-parse --short HEAD)
+{ echo "# Vendored from prog-bench tools/fetch_manifest.py at commit $commit. Update with scripts/vendor-fetch-manifest."
+  tail -n +2 "$src/tools/fetch_manifest.py"; } > "$dest"
+echo "vendored fetch_manifest.py at $commit"

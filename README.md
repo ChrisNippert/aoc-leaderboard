@@ -6,22 +6,34 @@ the 2026 Advent of Code optimization competition. Benchmarks run on
 
 ## Development
 
+Everything can run on one machine. The cloud side (web app + worker API) reads
+`AOC_LB_CONFIG`; the runner reads `AOC_RUNNER_CONFIG`.
+
 ```sh
-cp config.example.toml config.toml   # set admin_users, dev_user and bench_command
-export AOC_LB_CONFIG=config.toml
+cp config.example.toml config.toml   # admin_users, dev_user, [worker_tokens]
+# runner.toml: api_url, worker, token (matching [worker_tokens]), bench_command
 
-# Web app (use 127.0.0.1 behind the proxy in production)
-uv run uvicorn --factory aoc_leaderboard.web.app:create_app --host 100.81.17.105 --port 8000
-
-# Runner, on a KVM worker with an installed prog-bench worker
-uv run python -m aoc_leaderboard.runner          # loop forever
-uv run python -m aoc_leaderboard.runner --once   # one job
+# Web app
+AOC_LB_CONFIG=config.toml uv run uvicorn --factory aoc_leaderboard.web.app:create_app --host 100.81.17.105 --port 8000
+# Worker API (localhost only)
+AOC_LB_CONFIG=config.toml uv run uvicorn --factory aoc_leaderboard.worker_api:create_app --host 127.0.0.1 --port 9001
+# Runner (needs KVM and an installed prog-bench worker)
+AOC_RUNNER_CONFIG=runner.toml uv run python -m aoc_leaderboard.runner
 
 uv run pytest
 ```
 
 The schema is created with `create_all` (no migrations yet). After a model
 change in development, move `data/leaderboard.db` aside and restart.
+
+`src/aoc_leaderboard/vendor/fetch_manifest.py` is copied from prog-bench.
+Refresh it with `scripts/vendor-fetch-manifest`.
+
+## Deployment
+
+The web app and worker API run on a cloud host. The runner runs on the
+benchmark machine and pulls jobs through an SSH tunnel it opens itself. See
+[docs/deploy.md](docs/deploy.md).
 
 ## Submission layout
 

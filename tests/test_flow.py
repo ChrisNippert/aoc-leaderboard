@@ -1,7 +1,6 @@
-"""Upload -> queue -> runner -> leaderboard, with a fake bench command."""
+"""Upload -> worker API -> runner (pull over HTTP) -> leaderboard, with a fake bench command."""
 
 import io
-import json
 import sys
 import textwrap
 import zipfile
@@ -11,13 +10,11 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from aoc_leaderboard import runner
-from aoc_leaderboard.config import Settings
-from aoc_leaderboard.models import Job, Result, Submission
-from aoc_leaderboard.storage import Storage, tar_bytes
+from aoc_leaderboard import runner, worker_api
+from aoc_leaderboard.config import RunnerSettings, Settings
+from aoc_leaderboard.models import Job, Result, Submission, Worker
+from aoc_leaderboard.storage import tar_bytes
 from aoc_leaderboard.web.app import create_app
-
-PROG_BENCH = Path(__file__).resolve().parents[2] / "prog-bench"
 
 FAKE_BENCH = textwrap.dedent("""\
     import argparse, json, pathlib, sys
@@ -28,11 +25,14 @@ FAKE_BENCH = textwrap.dedent("""\
     p.add_argument("--local", action="store_true")
     a = p.parse_args()
     project = pathlib.Path(a.project)
+    assert pathlib.Path(a.input).read_bytes() == b"1 2 3\\n"
     mode = (project / "mode").read_text().strip() if (project / "mode").exists() else "ok"
     if mode == "prepare-fail":
         print("compiling...\\nerror: oops", flush=True)
         print("prepare failed: build script exited 1", file=sys.stderr)
         sys.exit(1)
+    if a.fetch:
+        print("FETCH:" + pathlib.Path(a.fetch).read_text())
     results = pathlib.Path(a.work_dir) / "results"
     results.mkdir(parents=True)
     base = int((project / "speed").read_text()) if (project / "speed").exists() else 1000
@@ -47,6 +47,8 @@ FAKE_BENCH = textwrap.dedent("""\
     print(results / "result.json")
 """)
 
+TOKEN = "t0ken"
+
 
 @pytest.fixture
 def env(tmp_path):
@@ -54,19 +56,21 @@ def env(tmp_path):
     bench.write_text(FAKE_BENCH)
     settings = Settings(
         database_url=f"sqlite:///{tmp_path / 'db.sqlite'}", data_dir=tmp_path / "data",
-        admin_users=("admin",), prog_bench_dir=PROG_BENCH,
-        bench_command=f"{sys.executable} {bench}", runs=3, warmup=0,
+        admin_users=("admin",), runs=3, warmup=0, worker_tokens={"home": TOKEN}, auth_mode="proxy",
     )
+    runner_settings = RunnerSettings(worker="home", token=TOKEN, bench_command=f"{sys.executable} {bench}",
+                                     work_dir=tmp_path / "runner" / "work", cache_dir=tmp_path / "runner" / "cache")
     app = create_app(settings)
-    return settings, app, TestClient(app)
+    api = TestClient(worker_api.create_app(settings))
+    return settings, runner_settings, app, TestClient(app), api
 
 
 def as_user(login):
     return {"X-Forwarded-User": login}
 
 
-def add_puzzle(client, day=1, part=1):
-    response = client.post("/admin/puzzles", headers=as_user("admin"), data={"day": day, "part": part, "title": "t"},
+def add_puzzle(client, title="1-1"):
+    response = client.post("/admin/puzzles", headers=as_user("admin"), data={"puzzle": "new", "title": title},
                            files={"input": ("input.txt", b"1 2 3\n"), "expected": ("expected.txt", b"6\n")})
     assert response.status_code == 200  # followed the redirect to /admin
 
@@ -76,40 +80,38 @@ def project(**files) -> bytes:
     return tar_bytes({f"myproj/{name}": data for name, data in files.items()})
 
 
-def submit(client, login, entry, archive: bytes, name="p.tar.gz", puzzle="1-1"):
+def submit(client, login, entry, archive: bytes, name="p.tar.gz", puzzle="1"):
     return client.post("/submit", headers=as_user(login), data={"puzzle": puzzle, "entry": entry},
                        files={"archive": (name, archive)}, follow_redirects=False)
 
 
-def drain(settings, app):
-    storage, results, last = Storage(settings.data_dir), [], None
-    with app.state.sessionmaker() as session:
-        while True:
-            result, last = runner.run_once(session, settings, storage, "test-worker", last)
-            if result is None:
-                return results
-            results.append(result.status)
+def drain(runner_settings, api):
+    client = runner.Client(runner_settings, http=api)
+    outcomes = []
+    while (outcome := runner.run_once(runner_settings, client)) is not None:
+        outcomes.append(outcome)
+    return outcomes
 
 
 def test_full_flow_versions_dedup_and_board(env):
-    settings, app, client = env
+    settings, rs, app, client, api = env
     add_puzzle(client)
 
     r = submit(client, "alice", "fast", project(speed="500"))
     assert r.status_code == 303 and r.headers["location"].startswith("/submissions/1")
-    # Same tree again in the same entry: rejected.
     assert submit(client, "alice", "fast", project(speed="500")).status_code == 409
-    # New content: version 2.
     assert submit(client, "alice", "fast", project(speed="300")).status_code == 303
-    # Same tree under another name: allowed, with a note.
     r = submit(client, "alice", "copy", project(speed="300"))
     assert "same=fast" in r.headers["location"]
     assert submit(client, "bob", "main", project(speed="400")).status_code == 303
     assert submit(client, "bob", "broken", project(mode="prepare-fail")).status_code == 303
 
-    assert sorted(drain(settings, app)) == ["ok", "ok", "ok", "ok", "prepare_failed"]
-
+    outcomes = drain(rs, api)
+    assert sorted(o["status"] for o in outcomes) == ["ok", "ok", "ok", "ok", "prepare_failed"]
+    # Round robin: users alternate while both have work.
     with app.state.sessionmaker() as session:
+        order = [j.submission.entry.user.login for j in session.scalars(select(Job).order_by(Job.claimed_at))]
+        assert order[:4] == ["alice", "bob", "alice", "bob"]
         versions = [s.version for s in session.scalars(select(Submission).order_by(Submission.id))]
         assert versions == [1, 2, 1, 1, 1]
         failed = session.scalar(select(Result).where(Result.status == "prepare_failed"))
@@ -117,31 +119,56 @@ def test_full_flow_versions_dedup_and_board(env):
         ok = session.scalar(select(Result).where(Result.status == "ok"))
         assert ok.rootfs_sha256 == "ab" * 32
         assert [s.phase for s in ok.samples] == ["verification", "measured", "measured", "measured", "baseline"]
+        assert session.scalar(select(Worker)).info["runner_version"] == runner.VERSION
+    # Work dirs are cleaned; downloads stay cached by hash.
+    assert not any(rs.work_dir.iterdir())
+    assert len(list((rs.cache_dir / "inputs").iterdir())) == 2
 
-    board = client.get("/puzzles/1/1", headers=as_user("carol")).text
-    assert board.index("alice") < board.index("bob")  # alice's PB (300) beats bob (400)
-    entries = client.get("/puzzles/1/1?view=entries", headers=as_user("bob")).text
+    board = client.get("/puzzles/1", headers=as_user("carol")).text
+    assert board.index("alice") < board.index("bob")
+    entries = client.get("/puzzles/1?view=entries", headers=as_user("carol")).text
     assert "copy" in entries and "fast" in entries and "broken" not in entries
-    assert "Overall standings" in client.get("/", headers=as_user("bob")).text
+    assert "Overall standings" in client.get("/", headers=as_user("carol")).text
+    assert "online" in client.get("/admin", headers=as_user("admin")).text
+
+
+def test_worker_api_auth_and_leases(env):
+    settings, rs, app, client, api = env
+    add_puzzle(client)
+    submit(client, "alice", "x", project())
+    assert api.post("/v1/claim", headers={"X-Worker": "home", "Authorization": "Bearer nope"}).status_code == 401
+    assert api.post("/v1/claim", headers={"X-Worker": "evil", "Authorization": f"Bearer {TOKEN}"}).status_code == 401
+    auth = {"X-Worker": "home", "Authorization": f"Bearer {TOKEN}"}
+    job = api.post("/v1/claim", headers=auth).json()
+    assert job["runs"] == 3 and job["manifest_toml"] is None
+    assert api.get(f"/v1/inputs/{job['input']['id']}/expected", headers=auth).content == b"6\n"
+    assert api.get("/v1/blobs/../../etc", headers=auth).status_code == 404
+    assert api.post(f"/v1/jobs/{job['job_id']}/heartbeat", headers=auth).status_code == 200
+    # Nothing else queued.
+    assert api.post("/v1/claim", headers=auth).status_code == 204
+    api.post(f"/v1/jobs/{job['job_id']}/result", headers=auth, json={"status": "ok", "report": {"status": "ok"}})
+    # Once finished, the job and its inputs are no longer available to the worker.
+    assert api.post(f"/v1/jobs/{job['job_id']}/heartbeat", headers=auth).status_code == 409
+    assert api.get(f"/v1/inputs/{job['input']['id']}/input", headers=auth).status_code == 403
+    assert api.post(f"/v1/jobs/{job['job_id']}/result", headers=auth, json={"status": "ok"}).status_code == 409
 
 
 def test_source_visibility(env):
-    settings, app, client = env
+    settings, rs, app, client, api = env
     add_puzzle(client)
     submit(client, "alice", "secret", project(speed="10"))
-    drain(settings, app)
+    drain(rs, api)
     assert "Source is private" in client.get("/submissions/1", headers=as_user("bob")).text
     assert client.get("/submissions/1/source/prepare.sh", headers=as_user("bob")).status_code == 404
     assert client.get("/submissions/1/source/prepare.sh", headers=as_user("alice")).text == "echo build\n"
     assert client.get("/submissions/1/source/prepare.sh", headers=as_user("admin")).status_code == 200
-    # Only the owner can flip visibility.
     assert client.post("/entries/1/visibility", headers=as_user("bob"), data={"public": "1"}).status_code == 404
     client.post("/entries/1/visibility", headers=as_user("alice"), data={"public": "1"})
     assert client.get("/submissions/1/source/prepare.sh", headers=as_user("bob")).status_code == 200
 
 
 def test_upload_validation(env):
-    settings, app, client = env
+    settings, rs, app, client, api = env
     add_puzzle(client)
     assert "build script" in submit(client, "a", "x", tar_bytes({"main.c": b""})).text
     assert "unsafe path" in submit(client, "a", "x", tar_bytes({"../evil": b"", "prepare.sh": b""})).text
@@ -156,33 +183,214 @@ def test_upload_validation(env):
 
 
 def test_folder_upload_and_manifest(env):
-    settings, app, client = env
+    settings, rs, app, client, api = env
     add_puzzle(client)
     files = [("folder", ("proj/prepare.sh", b"echo\n")),
              ("folder", ("proj/Cargo.toml", b"[package]\nname='x'\nversion='0.1.0'\n")),
              ("folder", ("proj/Cargo.lock", b"version = 3\n")),
              ("folder", ("proj/downloads.toml", b'apt = ["libssl-dev"]\n'))]
-    r = client.post("/submit", headers=as_user("a"), data={"puzzle": "1-1", "entry": "rs"}, files=files,
+    r = client.post("/submit", headers=as_user("a"), data={"puzzle": "1", "entry": "rs"}, files=files,
                     follow_redirects=False)
     assert r.status_code == 303
     with app.state.sessionmaker() as session:
         sub = session.scalar(select(Submission))
         assert sub.language == "Rust" and sub.manifest == {"cargo": ["."], "apt": ["libssl-dev"]}
-    # The runner renders the manifest and passes --fetch.
-    with app.state.sessionmaker() as session:
-        job = session.scalar(select(Job))
-        command = runner.bench_command(settings, job, Path("/w"), Path("/p"), Path("/w/dependencies.toml"))
-        assert "--fetch" in command and "--runs" in command
-        assert runner.render_manifest(settings, sub.manifest).startswith('cargo = ["."]')
+    # The API renders the manifest; the runner passes it with --fetch.
+    outcome, = drain(rs, api)
+    assert 'FETCH:cargo = ["."]' in outcome["log"] and 'apt = ["libssl-dev"]' in outcome["log"]
 
 
 def test_cross_origin_post_blocked(env):
-    _, _, client = env
+    _, _, _, client, _ = env
     r = client.post("/submit", headers={**as_user("a"), "Origin": "https://evil.example"}, data={})
     assert r.status_code == 403
 
 
 def test_non_admin_cannot_add_puzzles(env):
-    _, _, client = env
-    r = client.post("/admin/puzzles", headers=as_user("mallory"), data={"day": 1, "part": 1})
+    _, _, _, client, _ = env
+    r = client.post("/admin/puzzles", headers=as_user("mallory"), data={"puzzle": "new", "title": "x"})
     assert r.status_code == 403
+
+
+def test_admin_puzzle_titles(env):
+    _, _, app, client, _ = env
+    add_puzzle(client, "10-1")
+    add_puzzle(client, "2-1")
+    admin = as_user("admin")
+    # Duplicate titles are refused.
+    assert client.post("/admin/puzzles", headers=admin, data={"puzzle": "new", "title": "2-1"}).status_code == 409
+    # Update the subtitle of an existing puzzle, keeping its title.
+    client.post("/admin/puzzles", headers=admin, data={"puzzle": "2", "title": "", "subtitle": "Gift Shop"})
+    page = client.get("/", headers=admin).text
+    assert page.index("2-1") < page.index("10-1") and "Gift Shop" in page
+    # Rename.
+    client.post("/admin/puzzles", headers=admin, data={"puzzle": "1", "title": "10-2"})
+    assert "10-2" in client.get("/puzzles/1", headers=admin).text
+
+
+def test_anonymous_puzzle_board(env):
+    settings, rs, app, client, api = env
+    add_puzzle(client)
+    submit(client, "alice", "fast", project(speed="10"))
+    submit(client, "bob", "slow", project(speed="20"))
+    drain(rs, api)
+    client.post("/admin/puzzles/1/anonymous", headers=as_user("admin"), data={"anonymous": "1"})
+    board = client.get("/puzzles/1", headers=as_user("bob")).text
+    table = board.split("<table>")[1]
+    assert "alice" not in table and "bob (you)" in table
+    assert "alice" not in client.get("/submissions/1", headers=as_user("bob")).text.split("<main>")[1]
+    assert "alice" not in client.get("/entries/1", headers=as_user("bob")).text.split("<main>")[1]
+    assert "alice" not in client.get("/", headers=as_user("bob")).text.split("<main>")[1]
+    # Admins still see real names.
+    assert "alice" in client.get("/puzzles/1", headers=as_user("admin")).text.split("<table>")[1]
+
+
+def test_submission_toml_extras_and_unknown_keys(env):
+    settings, rs, app, client, api = env
+    add_puzzle(client)
+    toml = 'run = "bin/main"\nlanguage = "C++"\napt = ["libssl-dev"]\n'
+    assert submit(client, "a", "cpp", project(**{"submission.toml": toml})).status_code == 303
+    with app.state.sessionmaker() as session:
+        sub = session.scalar(select(Submission))
+        assert sub.manifest == {"apt": ["libssl-dev"]} and sub.run_path == "bin/main" and sub.language == "C++"
+    r = submit(client, "a", "typo", project(**{"submission.toml": 'apts = ["x"]\n'}))
+    assert r.status_code == 400 and "unknown key" in r.text
+
+
+def test_prepare_wrapper_builds_in_a_copy(env, tmp_path):
+    import subprocess
+
+    src, deps, out = tmp_path / "src", tmp_path / "deps", tmp_path / "out"
+    (deps / "deb").mkdir(parents=True)
+    out.mkdir()
+    src.mkdir()
+    (src / "main.c").write_text("source\n")
+    (src / "my build.sh").write_text('mkdir -p bin && cp main.c bin/main && echo "args $1 $2 $3 cwd $PWD"\n')
+    script, run = runner.add_prepare_wrapper(src, "my build.sh", "bin/main")
+    assert run == "bin/main"
+    src.chmod(0o555)  # the source is read-only during preparation
+    try:
+        result = subprocess.run(["bash", str(src / script), str(src), str(deps), str(out)],
+                                capture_output=True, text=True, check=True).stdout
+    finally:
+        src.chmod(0o755)
+    assert result.strip().splitlines()[-1] == f"args {src} {deps} {out} cwd {out}"
+    assert (out / "bin" / "main").read_text() == "source\n" and not (out / script).exists()
+
+
+def test_compiled_binaries_rejected(env):
+    _, _, _, client, _ = env
+    add_puzzle(client)
+    r = submit(client, "a", "x", project(**{"bin/main": "\x7fELF..."}))
+    assert r.status_code == 400 and "bin/main" in r.text and "compiled binaries" in r.text
+
+
+def test_ignore_patterns(env):
+    settings, rs, app, client, api = env
+    add_puzzle(client)
+    files = {"submission.toml": 'run = "bin/main"\nignore = ["bin/", "main", "*.o", "data/big"]\n',
+             "bin/main": "\x7fELF", "bin/main_pt2": "\x7fELF", "main": "\x7fELF", "sub/x.o": "\x7fELF",
+             "sub/main.cpp": "int main(){}", "data/big": "x", "data/small": "y"}
+    assert submit(client, "a", "cpp", project(**files)).status_code == 303
+    with app.state.sessionmaker() as session:
+        sub = session.scalar(select(Submission))
+    stored = sorted(name for name, _ in app.state.storage.list_files(sub.tree_hash))
+    assert stored == ["data/small", "prepare.sh", "sub/main.cpp", "submission.toml"]
+    # Same tree after ignoring = duplicate, even if the ignored files changed.
+    files["bin/main"] = "\x7fELF changed"
+    assert submit(client, "a", "cpp", project(**files)).status_code == 409
+    r = submit(client, "a", "bad", project(**{"submission.toml": 'ignore = "bin"\n'}))
+    assert r.status_code == 400 and "ignore must be a list" in r.text
+
+
+def run_wrapper(tmp_path, files: dict, prepare: str, run: str):
+    import subprocess
+
+    src, deps, out = tmp_path / "src", tmp_path / "deps", tmp_path / "out"
+    (deps / "deb").mkdir(parents=True)
+    out.mkdir()
+    src.mkdir()
+    for name, text in files.items():
+        (src / name).parent.mkdir(parents=True, exist_ok=True)
+        (src / name).write_text(text)
+    script, target = runner.add_prepare_wrapper(src, prepare, run)
+    result = subprocess.run(["bash", str(src / script), str(src), str(deps), str(out)],
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    return out, target, result.stdout
+
+
+def test_prepare_as_command_and_run_as_command(env, tmp_path):
+    import subprocess
+
+    makefile = "main:\n\tmkdir -p bin && printf '#!/bin/sh\\necho \"hi $$1 from $$(basename $$PWD)\"\\n' > bin/main\n"
+    out, target, log = run_wrapper(tmp_path, {"makefile": makefile}, "make main", "./bin/main --fast")
+    assert target == ".aoc-run"
+    (out / "bin" / "main").chmod(0o755)
+    # The launcher cds into the project copy and execs the command, wherever it's started from.
+    result = subprocess.run([str(out / ".aoc-run")], capture_output=True, text=True, cwd="/")
+    assert result.stdout.strip() == "hi --fast from out"
+
+
+def test_plain_run_path_made_executable(env, tmp_path):
+    out, target, _ = run_wrapper(tmp_path, {"run.sh": "echo ok\n", "build.sh": "true\n"}, "build.sh", "run.sh")
+    assert target == "run.sh" and (out / "run.sh").stat().st_mode & 0o111
+
+
+def test_command_helpers():
+    from aoc_leaderboard import commands
+
+    assert commands.plain_path("./bin/main") == "bin/main"
+    assert commands.plain_path("python3 sol.py") is None
+    assert commands.plain_path("../x") is None and commands.plain_path("/bin/x") is None
+    assert commands.launcher_script("bin/main") is None
+    assert commands.launcher_script("python3 sol.py").endswith("exec python3 sol.py\n")
+
+
+def test_upload_prepare_checks(env):
+    _, _, app, client, _ = env
+    add_puzzle(client)
+    nothing = tar_bytes({"p/main.c": b"int main(){}"})
+    assert "no build step" in submit(client, "a", "x", nothing).text
+    as_command = tar_bytes({"p/main.c": b"int main(){}", "p/submission.toml": b'prepare = "make main"\n'})
+    assert submit(client, "a", "cmd", as_command).status_code == 303
+    missing = tar_bytes({"p/main.c": b"", "p/submission.toml": b'prepare = "build.sh"\n'})
+    assert "not found" in submit(client, "a", "missing", missing).text
+
+
+def test_delete_own_submissions(env):
+    settings, rs, app, client, api = env
+    add_puzzle(client)
+    submit(client, "alice", "fast", project(speed="10"))
+    submit(client, "alice", "fast", project(speed="5"))
+    submit(client, "bob", "main", project(speed="20"))
+    drain(rs, api)
+    # Others can't delete; the owner can, one version at a time.
+    assert client.post("/submissions/1/delete", headers=as_user("bob")).status_code == 404
+    r = client.post("/submissions/2/delete", headers=as_user("alice"), follow_redirects=False)
+    assert r.headers["location"] == "/entries/1"
+    board = client.get("/puzzles/1", headers=as_user("carol")).text
+    assert "v2" not in board and "v1" in board
+    with app.state.sessionmaker() as session:
+        assert session.scalar(select(Result).join(Job).where(Job.submission_id == 2)) is None
+    # Deleting the entry removes the rest; an unreferenced source blob is removed too.
+    tree = None
+    with app.state.sessionmaker() as session:
+        tree = session.get(Submission, 1).tree_hash
+    r = client.post("/entries/1/delete", headers=as_user("alice"), follow_redirects=False)
+    assert r.headers["location"] == "/me"
+    assert not app.state.storage.blob_path(tree).exists()
+    assert "alice" not in client.get("/puzzles/1", headers=as_user("carol")).text.split("<table>")[1]
+    # Admins can delete anyone's.
+    assert client.post("/entries/2/delete", headers=as_user("admin"), follow_redirects=False).status_code == 303
+
+
+def test_deleting_a_running_job_stops_the_worker(env):
+    settings, rs, app, client, api = env
+    add_puzzle(client)
+    submit(client, "alice", "x", project())
+    auth = {"X-Worker": "home", "Authorization": f"Bearer {TOKEN}"}
+    job = api.post("/v1/claim", headers=auth).json()
+    client.post("/submissions/1/delete", headers=as_user("alice"))
+    assert api.post(f"/v1/jobs/{job['job_id']}/heartbeat", headers=auth).status_code == 409
+    assert api.post(f"/v1/jobs/{job['job_id']}/result", headers=auth, json={"status": "ok"}).status_code == 409

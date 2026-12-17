@@ -23,17 +23,29 @@ scoring, analysis and display.
    └───────────┬───────────┘        └──────────▲───────────┘
                │ enqueue job                   │ results
    ┌───────────▼───────────┐                   │
-   │ runner daemon         ├───────────────────┘
-   │ (one per KVM worker)  │  runs `bench` subprocess, ingests result.json
+   │ worker API (localhost)├───────────────────┘
+   └───────────▲───────────┘
+               │ ssh -L tunnel, opened by the worker
+   ┌───────────┴───────────┐
+   │ runner (home server,  │  pulls jobs, runs `bench`, pushes result.json
+   │ KVM, behind NAT)      │
    └───────────────────────┘
 ```
+
+The web app and worker API run on a cloud host. The runner runs on the home
+server, which can reach the cloud over SSH but not the other way around. See
+[deploy.md](deploy.md).
 
 1. **Auth proxy**: not part of this app. It handles sign-in and the invite
    list, then forwards authorized requests with an identity header.
 2. **Web app**: submission portal, leaderboard, run details and admin pages.
-3. **Runner daemon**: claims queued jobs, calls prog-bench, and stores the
-   raw report. It never computes scores.
-4. **Database and blob storage**: the single source of truth for scoring
+3. **Worker API**: a separate localhost-only app on the cloud host, with
+   claim, download, heartbeat and result endpoints. Jobs are leased and
+   requeued if heartbeats stop.
+4. **Runner**: runs on the home server. It pulls jobs through an SSH tunnel,
+   calls prog-bench, and pushes the raw report back. It never computes scores
+   and keeps no database.
+5. **Database and blob storage**: the single source of truth for scoring
    and analysis.
 
 ## Auth model
@@ -55,7 +67,8 @@ scoring, analysis and display.
 | Table | Key fields |
 |---|---|
 | `users` | id, external_id (proxy identity), display_name, is_admin, created_at |
-| `puzzles` | day, part, title, open_at, input_path, expected_path (private, organizer only) |
+| `puzzles` | title (unique, e.g. "1-1"), subtitle, open_at |
+| `puzzle_inputs` | puzzle_id, kind (official / generality), input and expected paths and sha256 (private) |
 | `toolchains` | id, name, language, image_digest (rootfs sha256), notes |
 | `entries` | id, user_id, day, part, name (e.g. "simd-parser"), source_public (default false), created_at. Unique on (user, day, part, name) |
 | `submissions` | id, entry_id, version (1, 2, … per entry), tree_hash, source_blob, prepare_script, run_path, manifest_blob, created_at, status. Unique on (entry, tree_hash) |

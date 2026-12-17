@@ -1,0 +1,9 @@
+# ~/aoc-leaderboard/runner.toml (home server)
+api_url = "http://127.0.0.1:9001"   # local end of aoc-tunnel.service
+worker = "home"                     # must match a key in the cloud's [worker_tokens]
+token = "REPLACE_ME"                # same token as the cloud config
+bench_command = "/mnt/data/bench-worker/bin/bench"
+work_dir = "/mnt/data/aoc-runner/work"
+cache_dir = "/mnt/data/aoc-runner/cache"
+job_timeout_seconds = 3600
+poll_seconds = 5

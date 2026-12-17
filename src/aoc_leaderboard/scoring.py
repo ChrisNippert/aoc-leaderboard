@@ -47,8 +47,8 @@ class Standing:
     mean_speed_ratio: float  # mean of fastest_mu / user_mu; 1.0 is best
 
 
-def overall(boards: dict[tuple[int, int], dict[str, Score]]) -> list[Standing]:
-    """Aggregate per-problem PB boards ({(day, part): {user: score}}). Missing problems are skipped."""
+def overall(boards: dict[object, dict[str, Score]]) -> list[Standing]:
+    """Aggregate per-puzzle PB boards ({puzzle key: {user: score}}). Missing puzzles are skipped."""
     ranks: dict[str, list[int]] = {}
     ratios: dict[str, list[float]] = {}
     for board in boards.values():

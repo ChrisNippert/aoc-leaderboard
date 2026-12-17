@@ -10,7 +10,7 @@
   <label for="puzzle">Puzzle</label>
   <select id="puzzle" name="puzzle" required>
     {% for p in puzzles %}
-    <option value="{{ p.day }}-{{ p.part }}" {% if p.day == day and p.part == part %}selected{% endif %}>Day {{ p.day }} part {{ p.part }}{% if p.title %}: {{ p.title }}{% endif %}</option>
+    <option value="{{ p.id }}" {% if p.id == selected %}selected{% endif %}>{{ p.title }}{% if p.subtitle %}: {{ p.subtitle }}{% endif %}</option>
     {% endfor %}
   </select>
 
@@ -31,10 +31,11 @@
 <div class="card">
   <strong>Project layout</strong>
   <ul>
-    <li><code>prepare.sh</code>: build script, run as root with Bash in an offline VM. It gets three arguments: the source dir (read-only), the dependency dir (read-only), and the output dir (<code>/bench/out</code>). Put your program in the output dir. System packages installed during the build carry over into the timed runs.</li>
-    <li><code>run</code>: the executable in the output dir that gets timed. It reads the puzzle input on stdin and prints one line.</li>
-    <li>Optional <code>submission.toml</code>: <code>prepare = "build.sh"</code>, <code>run = "sol"</code>, <code>language = "Zig"</code>.</li>
-    <li>Dependencies are detected from lockfiles (Cargo.lock, package-lock.json, packages.lock.json, hashed requirements.txt). For apt packages or extra downloads, add a <code>downloads.toml</code> with <code>apt = ["pkg"]</code> or <code>[[files]]</code> entries.</li>
+    <li><code>prepare</code>: how to build, run with Bash as root in an offline VM from a writable copy of your project. Either a script in the project (default <code>prepare.sh</code>) or a command such as <code>make main</code>. Build in place; system packages it installs carry over into the timed runs.</li>
+    <li><code>run</code>: what to time (default <code>run</code>). A path such as <code>bin/main</code> is executed directly. A command such as <code>python3 sol.py</code> runs through a tiny launcher from your project directory, which adds about a millisecond of shell startup. It reads the puzzle input on stdin and prints one line.</li>
+    <li>Optional <code>submission.toml</code>: <code>prepare = "make main"</code>, <code>run = "bin/main"</code>, <code>language = "C++"</code>, <code>apt = ["clang", "lld", "make"]</code>, <code>ignore = ["bin/"]</code>.</li>
+    <li><code>apt</code> packages (and their dependencies) are downloaded and installed before your build script runs. Lockfile dependencies (Cargo.lock, package-lock.json, packages.lock.json, hashed requirements.txt) are fetched too, into the directory given as <code>$2</code>.</li>
+    <li>Don't upload compiled binaries; everything is built from source on the worker.</li>
   </ul>
 </div>
 {% endif %}

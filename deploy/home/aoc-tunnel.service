@@ -1,0 +1,18 @@
+# ~/.config/systemd/user/aoc-tunnel.service (home server, user unit)
+# Forwards local 127.0.0.1:9001 to the cloud's worker API. The home server opens the connection,
+# so the cloud never needs to reach it. Needs key-based SSH to the cloud host.
+[Unit]
+Description=SSH tunnel to the AoC worker API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/ssh -N -T \
+    -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
+    -o BatchMode=yes \
+    -L 127.0.0.1:9001:127.0.0.1:9001 aoc-cloud
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

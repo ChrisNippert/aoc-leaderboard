@@ -1,11 +1,12 @@
 {% extends "base.html" %}
-{% block title %}Day {{ puzzle.day }} part {{ puzzle.part }}{% endblock %}
+{% block title %}{{ puzzle.title }}{% endblock %}
 {% block content %}
-<h2>Day {{ puzzle.day }} part {{ puzzle.part }}{% if puzzle.title %}: {{ puzzle.title }}{% endif %}</h2>
+<h2>{{ puzzle.title }}{% if puzzle.subtitle %} <span class="muted">{{ puzzle.subtitle }}</span>{% endif %}</h2>
+{% if puzzle.anonymous %}<p class="muted">Anonymous board: other participants' names are hidden.</p>{% endif %}
 <p>
   {% if view == "pb" %}<strong>Personal bests</strong> · <a href="?view=entries">All entries</a>
   {% else %}<a href="?view=pb">Personal bests</a> · <strong>All entries</strong>{% endif %}
-  · <a href="/submit?day={{ puzzle.day }}&part={{ puzzle.part }}">Submit</a>
+  · <a href="/submit?puzzle={{ puzzle.id }}">Submit</a>
 </p>
 {% if rows %}
 <div class="scroll"><table>
@@ -13,7 +14,7 @@
   {% for position, row in rows %}{% set s = row.submission %}
   <tr>
     <td class="num">{{ position }}</td>
-    <td>{{ row.user }}</td>
+    <td>{{ name(s.entry.user, puzzle) }}</td>
     <td><a href="/entries/{{ s.entry.id }}">{{ s.entry.name }}</a> <a class="muted" href="/submissions/{{ s.id }}">v{{ s.version }}</a></td>
     <td>{{ s.language or "?" }}</td>
     <td class="num">{{ row.score.mean_ns|ns }}</td>

@@ -1,0 +1,16 @@
+# ~/.config/systemd/user/aoc-runner.service (home server, user unit)
+# Runs as your user so it has /dev/kvm access (kvm group) and the installed prog-bench worker.
+[Unit]
+Description=AoC benchmark runner
+After=aoc-tunnel.service
+Wants=aoc-tunnel.service
+
+[Service]
+WorkingDirectory=%h/aoc-leaderboard
+Environment=AOC_RUNNER_CONFIG=%h/aoc-leaderboard/runner.toml
+ExecStart=%h/aoc-leaderboard/.venv/bin/python -m aoc_leaderboard.runner
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

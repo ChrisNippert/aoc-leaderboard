@@ -1,15 +1,21 @@
 {% extends "base.html" %}
 {% block title %}{{ entry.name }}{% endblock %}
 {% block content %}
-<h2>{{ entry.name }} <span class="muted">· {{ entry.user.login }} · <a href="/puzzles/{{ entry.puzzle.day }}/{{ entry.puzzle.part }}">day {{ entry.puzzle.day }} part {{ entry.puzzle.part }}</a></span></h2>
+<h2>{{ entry.name }} <span class="muted">· {{ name(entry.user, entry.puzzle) }} · <a href="/puzzles/{{ entry.puzzle.id }}">{{ entry.puzzle.title }}</a></span></h2>
 
 {% if owner %}
 <form method="post" action="/entries/{{ entry.id }}/visibility" class="card">
   Source is <strong>{{ "public" if entry.source_public else "private" }}</strong>.
   <input type="hidden" name="public" value="{{ '0' if entry.source_public else '1' }}">
   <button>Make {{ "private" if entry.source_public else "public" }}</button>
-  · <a href="/submit?day={{ entry.puzzle.day }}&part={{ entry.puzzle.part }}&entry={{ entry.name }}">Submit a new version</a>
+  · <a href="/submit?puzzle={{ entry.puzzle.id }}&entry={{ entry.name }}">Submit a new version</a>
 </form>
+{% endif %}
+
+{% if can_delete %}
+<form method="post" action="/entries/{{ entry.id }}/delete" class="inline"
+      onsubmit="return confirm('Delete the entry {{ entry.name }} and all {{ entry.submissions|length }} version(s)? This cannot be undone.')">
+  <button class="danger">Delete entry</button></form>
 {% endif %}
 
 <h3>Versions</h3>
