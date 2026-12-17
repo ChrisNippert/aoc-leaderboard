@@ -32,7 +32,7 @@
   <strong>Project layout</strong>
   <ul>
     <li><code>prepare</code>: how to build, run with Bash as root in an offline VM from a writable copy of your project. Either a script in the project (default <code>prepare.sh</code>) or a command such as <code>make main</code>. Build in place; system packages it installs carry over into the timed runs.</li>
-    <li><code>run</code>: what to time (default <code>run</code>). A path such as <code>bin/main</code> is executed directly. A command such as <code>python3 sol.py</code> runs through a tiny launcher from your project directory, which adds about a millisecond of shell startup. It reads the puzzle input on stdin and prints one line.</li>
+    <li><code>run</code>: what to time (default <code>run</code>). A path such as <code>bin/main</code>, or a path with arguments such as <code>build/day2 4</code> or <code>./main 4</code>, is executed directly. Anything that needs a shell, such as <code>python3 sol.py</code>, runs through a tiny launcher from your project directory, which adds a little shell startup time to each timed run. It reads the puzzle input on stdin and prints one line.</li>
     <li>Optional <code>submission.toml</code>: <code>prepare = "make main"</code>, <code>run = "bin/main"</code>, <code>language = "C++"</code>, <code>apt = ["clang", "lld", "make"]</code>, <code>ignore = ["bin/"]</code>.</li>
     <li><code>apt</code> packages (and their dependencies) are downloaded and installed before your build script runs. Lockfile dependencies (Cargo.lock, package-lock.json, packages.lock.json, hashed requirements.txt) are fetched too, into the directory given as <code>$2</code>.</li>
     <li>Don't upload compiled binaries; everything is built from source on the worker.</li>

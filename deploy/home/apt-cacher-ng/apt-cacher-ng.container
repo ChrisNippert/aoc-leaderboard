@@ -1,0 +1,19 @@
+# ~/.config/containers/systemd/apt-cacher-ng.container (Podman quadlet, user unit)
+# Build the image first:  podman build -t localhost/apt-cacher-ng:latest deploy/home/apt-cacher-ng
+# Then: systemctl --user daemon-reload && systemctl --user start apt-cacher-ng
+[Unit]
+Description=apt-cacher-ng for benchmark fetch guests
+After=network-online.target tailscaled.service
+
+[Container]
+Image=localhost/apt-cacher-ng:latest
+# Listen only on an address the fetch guest can reach through passt (not 127.0.0.1).
+# Here: the worker's Tailscale address, which is stable and not exposed beyond the tailnet.
+PublishPort=100.81.17.105:3142:3142
+Volume=/mnt/data/apt-cacher-ng/cache:/var/cache/apt-cacher-ng:Z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

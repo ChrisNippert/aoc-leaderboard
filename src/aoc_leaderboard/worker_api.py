@@ -115,8 +115,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             media_type="application/octet-stream")
 
     @app.post("/v1/jobs/{job_id}/heartbeat")
-    def heartbeat(job_id: int, worker: str = Depends(worker_dep), session: Session = Depends(session_dep)):
-        if not extend_lease(session, job_id, worker, settings.lease_seconds):
+    def heartbeat(job_id: int, body: dict | None = None, worker: str = Depends(worker_dep),
+                  session: Session = Depends(session_dep)):
+        progress = (body or {}).get("progress")
+        progress = str(progress) if progress is not None else None
+        if not extend_lease(session, job_id, worker, settings.lease_seconds, progress):
             raise HTTPException(409, "job is not leased to this worker")
         return {"lease_seconds": settings.lease_seconds}
 

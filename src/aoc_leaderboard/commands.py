@@ -2,13 +2,16 @@
 
 prepare: if it names a file in the project, that file runs with Bash; otherwise it is a shell
          command (e.g. "make main"), run with `bash -c` from the project directory.
-run:     a plain relative path (e.g. "bin/main") is executed directly by the timing harness;
-         anything else (e.g. "python3 sol.py") becomes a small launcher that cds into the project
-         and execs the command. The launcher's /bin/sh startup is included in the timed run.
+run:     a plain relative path (e.g. "bin/main"), or a path containing "/" followed by simple
+         arguments (e.g. "build/day2 4", "./main 4"), is executed directly with those arguments;
+         anything else (e.g. "python3 sol.py | cat") becomes a small launcher that cds into the
+         project and execs the command. The launcher's /bin/sh startup is included in the timed run.
 """
 
 import re
 import shlex
+
+SIMPLE_ARG = re.compile(r"^[A-Za-z0-9._+=,:@%/-]+$")
 from pathlib import Path, PurePosixPath
 
 PLAIN = re.compile(r"^[A-Za-z0-9._+/-]+$")
@@ -52,13 +55,30 @@ def prepare_invocation(project: Path, prepare: str) -> str:
     return f'/bin/bash -c {shlex.quote(prepare)} aoc-prepare "$src" "$deps" "$out"'
 
 
-def run_target(run: str) -> str:
-    """What to pass to bench --run: the plain path itself, or the generated launcher."""
-    return plain_path(run) or LAUNCHER
+def direct_run(run: str) -> tuple[str, list[str]] | None:
+    """(path, args) if run is a plain path plus simple arguments that need no shell, else None."""
+    try:
+        words = shlex.split(run)
+    except ValueError:
+        return None
+    if not words or " ".join(words) != " ".join(run.split()):
+        return None  # quoting or escapes involved: leave it to the shell
+    path = plain_path(words[0])
+    if path is None or not all(SIMPLE_ARG.match(word) for word in words[1:]):
+        return None
+    if len(words) > 1 and "/" not in words[0]:
+        return None  # "python3 sol.py": a program on PATH, so let the shell find it
+    return path, words[1:]
+
+
+def run_target(run: str) -> tuple[str, list[str]]:
+    """What to pass to bench: (--run path, --run-arg values). Uses the launcher when a shell is needed."""
+    return direct_run(run) or (LAUNCHER, [])
 
 
 def launcher_script(run: str) -> str | None:
-    """Contents of the launcher for a command-style run, or None for a plain path."""
-    if plain_path(run) is not None:
+    """Contents of the launcher for a shell-style run, or None when it runs directly."""
+    if direct_run(run) is not None:
         return None
-    return f'#!/bin/sh\ncd "$(dirname "$0")" || exit 127\nexec {run}\n'
+    # ${0%/*} is the launcher's directory, computed by the shell itself (no extra process).
+    return f'#!/bin/sh\ncd "${{0%/*}}" || exit 127\nexec {run}\n'

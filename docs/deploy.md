@@ -87,6 +87,31 @@ a consistent database copy, use `sqlite3 data/leaderboard.db ".backup /path/back
    ```
 5. Check: `journalctl --user -u aoc-runner -f`. The admin page shows the worker as online.
 
+## Worker image and apt cache
+
+- **Toolchains in the image**: `deploy/home/bench-image.toml` lists the packages baked into the
+  guest (compilers, interpreters). Install a worker with it:
+  ```sh
+  ../prog-bench/tools/install-bench /mnt/data/bench-worker-N --config deploy/home/bench-image.toml
+  ```
+  Submissions' `apt` lists only download what the image lacks. The installed package versions are
+  recorded in `vm/packages.txt` inside the worker directory. Keep the image fixed during a
+  competition.
+- **apt cache**: `deploy/home/apt-cacher-ng/` has a Containerfile and a Podman quadlet. Set the
+  proxy in the installed worker's `bench.toml`:
+  ```toml
+  [fetch]
+  apt_proxy = "http://100.81.17.105:3142"
+  ```
+  Use an address the fetch guest can reach through passt (a LAN or Tailscale address of the
+  worker, not 127.0.0.1). Repeated apt downloads then come from the local cache.
+
+## Live progress
+
+`bench` prints `bench-progress:` lines (fetch, prepare, verification, measured N/M, baseline N/M).
+The runner forwards the latest step with its heartbeats, and the submission and admin pages show
+it.
+
 ## Failure behavior
 
 - **Tunnel or cloud down**: the runner backs off up to 5 minutes and retries. Jobs wait in the

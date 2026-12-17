@@ -1,0 +1,6 @@
+FROM docker.io/library/ubuntu@sha256:59ece4bf6b7ecc5850550e13c2703fd252715fa4b0108bddb402651f68274c4c
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends apt-cacher-ng \
+    && rm -rf /var/lib/apt/lists/* \
+    && sed -i 's|^# *PassThroughPattern:.*|PassThroughPattern: .*|' /etc/apt-cacher-ng/acng.conf
+EXPOSE 3142
+CMD ["/usr/sbin/apt-cacher-ng", "ForeGround=1", "CacheDir=/var/cache/apt-cacher-ng", "LogDir=/var/log/apt-cacher-ng"]

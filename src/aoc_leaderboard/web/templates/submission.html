@@ -2,7 +2,7 @@
 {% block title %}{{ entry.name }} v{{ submission.version }}{% endblock %}
 {% block content %}
 {% set busy = job and job.state in ("held", "queued", "running") %}
-<div {% if busy %}hx-get="/submissions/{{ submission.id }}" hx-trigger="every 5s" hx-select="main" hx-target="main" hx-swap="outerHTML"{% endif %}>
+<div {% if busy %}hx-get="/submissions/{{ submission.id }}" hx-trigger="every 3s" hx-select="main" hx-target="main" hx-swap="outerHTML"{% endif %}>
 <h2><a href="/entries/{{ entry.id }}">{{ entry.name }}</a> v{{ submission.version }}
   <span class="muted">· {{ name(entry.user, entry.puzzle) }} · <a href="/puzzles/{{ entry.puzzle.id }}">{{ entry.puzzle.title }}</a></span></h2>
 
@@ -10,11 +10,30 @@
 
 <div class="card">
   {% if busy %}
-    Job #{{ job.id }} is <strong>{{ job.state }}</strong>{% if job.state == "running" %} on {{ job.worker }}{% endif %}. This page refreshes on its own.
+    {% if job.state == "running" %}
+    Job #{{ job.id }} on <strong>{{ job.worker }}</strong>: <strong>{{ job.progress|progress or "running" }}</strong>
+    <ol class="steps">
+      {% for label, state in progress_steps(job.progress) %}<li class="{{ state }}">{{ label }}</li>{% endfor %}
+    </ol>
+    {% else %}
+    Job #{{ job.id }} is <strong>{{ job.state }}</strong>{% if job.state == "held" %} (you have other jobs waiting){% endif %}.
+    {% endif %}
+    <div class="muted">This page refreshes on its own.</div>
   {% elif result %}
     Status: <strong class="{{ 'ok' if result.status == 'ok' else 'bad' }}">{{ result.status }}</strong>
     {% if score %} · mean <strong>{{ score.mean_ns|ns }}</strong> · σ {{ score.stdev_ns|ns }} · n = {{ score.n }}{% endif %}
     {% if result.error %}<div class="bad">{{ result.error }}</div>{% endif %}
+    {% if stale %}<div class="bad">This result was measured against an older input for this puzzle, so it doesn't count on the board until it's rerun.</div>{% endif %}
+    {% set v = (result.report or {}).get("verification") or {} %}
+    {% if v.get("stderr") and visible %}
+    <div>Your program's stderr from the check run:</div><pre>{{ v.get("stderr") }}</pre>
+    {% endif %}
+    {% if v.get("status") == "exit_error" %}
+    <div class="bad">The program exited with status {{ v.get("exit_code") }} on the check run, before any timed runs.{% if not v.get("stderr") %} It wrote nothing to stderr.{% endif %}</div>
+    {% endif %}
+    {% if v.get("status") == "launch_error" %}
+    <div class="bad">Couldn't start <code>{{ submission.run_path }}</code>: {{ v.get("error") }}. After the build, it must exist inside your project and be executable. Check that your build creates it at that path.</div>
+    {% endif %}
   {% else %}
     No result yet.
   {% endif %}

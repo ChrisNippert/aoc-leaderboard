@@ -1,0 +1,21 @@
+# Toolchains baked into the benchmark guest image. Install with:
+#   ../prog-bench/tools/install-bench /mnt/data/bench-worker-N --config deploy/home/bench-image.toml
+# Submissions can still list extra packages under `apt` in submission.toml; anything already in the
+# image is skipped, so only what's missing gets downloaded and installed per job.
+# Changing this list means rebuilding the worker; keep it fixed during a competition so timings stay
+# comparable.
+[image]
+packages = [
+    "build-essential",  # gcc, g++, make, libc6-dev
+    "clang",
+    "lld",
+    "cmake",
+    "ninja-build",
+    "rustc",
+    "cargo",
+    "golang-go",
+    "python3",
+    "pypy3",
+    "nodejs",
+    "default-jdk-headless",
+]

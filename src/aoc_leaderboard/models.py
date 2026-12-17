@@ -130,6 +130,9 @@ class Job(Base):
     # A running job returns to the queue if the worker stops heartbeating.
     lease_expires_at: Mapped[datetime | None]
     attempts: Mapped[int] = mapped_column(default=0)
+    # Live step reported by the worker while running, e.g. "prepare" or "measured 3/10".
+    progress: Mapped[str | None] = mapped_column(String(100))
+    progress_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]
     submission: Mapped[Submission] = relationship(back_populates="jobs")
     input: Mapped[PuzzleInput] = relationship()

@@ -58,8 +58,8 @@ class Client:
             raise ValueError(f"checksum mismatch for {url}")
         temporary.replace(destination)
 
-    def heartbeat(self, job_id: int) -> None:
-        response = self.http.post(f"/v1/jobs/{job_id}/heartbeat")
+    def heartbeat(self, job_id: int, progress: str | None = None) -> None:
+        response = self.http.post(f"/v1/jobs/{job_id}/heartbeat", json={"progress": progress} if progress else None)
         if response.status_code == 409:
             raise LeaseLost(job_id)
         response.raise_for_status()
@@ -109,21 +109,33 @@ if (( ${{#debs[@]}} )); then
 fi
 echo "aoc: building"
 cd "$out"
+touch /tmp/aoc-build-start
 {build}
 {finish}
 """
 
+MISSING_RUN = """if [ ! -e "$out"/{target} ]; then
+    echo "aoc: the build finished, but the run target '{shown}' does not exist."
+    echo "aoc: files the build created or changed:"
+    (cd "$out" && find . -newer /tmp/aoc-build-start -type f ! -path './.aoc-*' | sed 's|^\\./|  |' | head -n 20)
+    echo "aoc: set run in submission.toml to one of these, or change the build to create '{shown}'."
+    exit 1
+fi
+"""
 
-def add_prepare_wrapper(project: Path, prepare: str, run: str = "run") -> tuple[str, str]:
-    """Wrap the build (see WRAPPER_SCRIPT). Returns (prepare script, run target) to pass to bench."""
+
+def add_prepare_wrapper(project: Path, prepare: str, run: str = "run") -> tuple[str, tuple[str, list[str]]]:
+    """Wrap the build (see WRAPPER_SCRIPT). Returns (prepare script, (run path, run args)) for bench."""
     launcher = commands.launcher_script(run)
     if launcher is not None:
         finish = (f'printf %s {shlex.quote(launcher)} > "$out/{commands.LAUNCHER}"\n'
                   f'chmod 755 "$out/{commands.LAUNCHER}"')
     else:
-        # Folder uploads lose executable bits; make sure a plain run path is executable.
-        target = shlex.quote(commands.plain_path(run))
-        finish = f'if [ -f "$out"/{target} ]; then chmod a+rx "$out"/{target}; fi'
+        # Folder uploads lose executable bits; make sure a directly run program is executable.
+        path, _ = commands.direct_run(run)
+        target = shlex.quote(path)
+        finish = (MISSING_RUN.format(target=target, shown=path.replace("'", ""))
+                  + f'if [ -f "$out"/{target} ]; then chmod a+rx "$out"/{target}; fi')
     (project / WRAPPER).write_text(WRAPPER_SCRIPT.format(
         wrapper=WRAPPER, build=commands.prepare_invocation(project, prepare), finish=finish))
     return WRAPPER, commands.run_target(run)
@@ -136,12 +148,14 @@ def bench_command(settings: RunnerSettings, job: dict, workdir: Path, project: P
         "--work-dir", str(workdir / "bench"),
         "--project", str(project),
         "--prepare", job.get("prepare_override") or job["prepare"],
-        "--run", job.get("run_override") or job["run"],
+        "--run", (job.get("run_override") or (job["run"], []))[0],
         "--input", str(input_path),
         "--expected", str(expected_path),
         "--runs", str(int(job["runs"])),
         "--warmup", str(int(job["warmup"])),
     ]
+    for argument in (job.get("run_override") or (job["run"], []))[1]:
+        command += ["--run-arg", argument]
     if manifest is not None:
         command += ["--fetch", str(manifest)]
     if settings.bench_local:
@@ -149,16 +163,27 @@ def bench_command(settings: RunnerSettings, job: dict, workdir: Path, project: P
     return command
 
 
+PROGRESS = "bench-progress: "
+
+
 def run_bench(command: list[str], timeout: float, heartbeat, interval: float) -> tuple[int | None, str]:
-    """Run bench, heartbeating while it works. Returns (returncode or None on timeout, output)."""
+    """Run bench, heartbeating while it works and reporting each bench-progress step as it happens.
+
+    heartbeat(progress) is called with the latest step when it changes (at most every second), and
+    with None otherwise. Returns (returncode or None on timeout, output without progress lines)."""
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
         deadline, next_beat = time.monotonic() + timeout, time.monotonic() + interval
         output = b""
+        latest = {"step": None, "sent": None}
 
         def reader():
             nonlocal output
-            for chunk in iter(lambda: process.stdout.read(65536), b""):
-                output = (output + chunk)[-LOG_LIMIT:]
+            for line in iter(process.stdout.readline, b""):
+                text = line.decode(errors="replace")
+                if text.startswith(PROGRESS):
+                    latest["step"] = text[len(PROGRESS):].strip()
+                    continue
+                output = (output + line)[-LOG_LIMIT:]
 
         thread = threading.Thread(target=reader, daemon=True)
         thread.start()
@@ -169,10 +194,12 @@ def run_bench(command: list[str], timeout: float, heartbeat, interval: float) ->
                     process.wait()
                     thread.join(5)
                     return None, output.decode(errors="replace")
-                if time.monotonic() >= next_beat:
-                    heartbeat()
+                step = latest["step"]
+                if step != latest["sent"] or time.monotonic() >= next_beat:
+                    heartbeat(step if step != latest["sent"] else None)
+                    latest["sent"] = step
                     next_beat = time.monotonic() + interval
-                time.sleep(0.5)
+                time.sleep(1)
         except BaseException:
             process.kill()
             raise
@@ -187,6 +214,7 @@ def execute(settings: RunnerSettings, client: Client, job: dict) -> dict:
     shutil.rmtree(workdir, ignore_errors=True)
     workdir.mkdir(parents=True)
     try:
+        client.heartbeat(job["job_id"], "downloading")
         blob = cache.get("blobs", job["tree_hash"], f"/v1/blobs/{job['tree_hash']}")
         project = workdir / "project"
         project.mkdir()
@@ -208,7 +236,7 @@ def execute(settings: RunnerSettings, client: Client, job: dict) -> dict:
         interval = max(5.0, job.get("lease_seconds", 180) / 3)
         try:
             returncode, output = run_bench(command, settings.job_timeout_seconds,
-                                           lambda: client.heartbeat(job["job_id"]), interval)
+                                           lambda step: client.heartbeat(job["job_id"], step), interval)
         except OSError as error:
             return {"status": "harness_error", "error": f"could not start bench: {error}", "log": ""}
         if returncode is None:
@@ -242,6 +270,7 @@ def run_once(settings: RunnerSettings, client: Client) -> dict | None:
         log.exception("job %s crashed the runner", job["job_id"])
         outcome = {"status": "harness_error", "error": f"runner error: {error}", "log": ""}
     try:
+        client.heartbeat(job["job_id"], "uploading")
         client.result(job["job_id"], outcome)
     except LeaseLost:
         log.warning("job %s: lease expired before the result was accepted", job["job_id"])

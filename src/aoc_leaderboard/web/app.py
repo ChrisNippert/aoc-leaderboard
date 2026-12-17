@@ -5,7 +5,7 @@ from urllib.parse import quote, urlsplit
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.datastructures import UploadFile
 
@@ -34,6 +34,33 @@ def fmt_ns(ns) -> str:
 
 
 templates.env.filters["ns"] = fmt_ns
+
+STEPS = [("claimed", "Picked up"), ("downloading", "Downloading"), ("fetch", "Fetching dependencies"),
+         ("prepare", "Building"), ("verification", "Checking output"), ("warmup", "Warm-up"),
+         ("measured", "Timed runs"), ("baseline", "Baseline"), ("uploading", "Uploading results")]
+STEP_NAMES = dict(STEPS)
+
+
+def progress_label(progress: str | None) -> str:
+    """'measured 3/10' -> 'Timed runs 3 of 10'."""
+    if not progress:
+        return ""
+    step, _, count = progress.partition(" ")
+    label = STEP_NAMES.get(step, step)
+    return f"{label} {count.replace('/', ' of ')}" if count else label
+
+
+def progress_steps(progress: str | None) -> list[tuple[str, str]]:
+    """Each step with its state ('done', 'current', 'todo') for the progress indicator."""
+    current = (progress or "").partition(" ")[0]
+    keys = [key for key, _ in STEPS]
+    position = keys.index(current) if current in keys else -1
+    return [(label, "done" if i < position else "current" if i == position else "todo")
+            for i, (_, label) in enumerate(STEPS)]
+
+
+templates.env.filters["progress"] = progress_label
+templates.env.globals["progress_steps"] = progress_steps
 
 
 def can_view_source(user: User, entry: Entry) -> bool:
@@ -201,7 +228,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return render(request, "submission.html", user, submission=submission, entry=entry, result=result,
                       score=boards.submission_score(submission, settings.runs), visible=visible, files=files,
                       owner=entry.user_id == user.id, new=new, same=[s for s in same.split(",") if s],
-                      can_delete=can_delete(user, entry),
+                      can_delete=can_delete(user, entry), stale=boards.result_is_stale(submission),
                       job=max(submission.jobs, key=lambda j: j.id) if submission.jobs else None)
 
     @app.get("/submissions/{submission_id}/source/{path:path}")
@@ -352,57 +379,138 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session.commit()
         return RedirectResponse("/admin", status_code=303)
 
-    @app.post("/admin/puzzles")
-    async def admin_puzzle(request: Request, user: User = Depends(require_admin),
-                           session: Session = Depends(get_session)):
-        form = await request.form()
-        kind = "generality" if form.get("kind") == "generality" else "official"
-        title = str(form.get("title") or "").strip()
-        subtitle = str(form.get("subtitle") or "").strip() or None
-        target = str(form.get("puzzle") or "new")
-        if target == "new":
-            if not title or len(title) > 100:
-                raise HTTPException(400, "a new puzzle needs a title of up to 100 characters")
-            if session.scalar(select(Puzzle).where(Puzzle.title == title)) is not None:
-                raise HTTPException(409, f"a puzzle titled {title!r} already exists; pick it to update it")
-            puzzle = Puzzle(title=title, anonymous=form.get("anonymous") == "1")
-            session.add(puzzle)
+    async def read_answer(form) -> bytes | None:
+        """Expected answer from the file field or the text field; None if neither was given."""
+        expected_file = form.get("expected")
+        if isinstance(expected_file, UploadFile) and expected_file.filename:
+            expected = await expected_file.read()
         else:
-            try:
-                puzzle = get_puzzle(session, int(target))
-            except ValueError:
-                raise HTTPException(400, "unknown puzzle")
-            if title and title != puzzle.title:
-                if session.scalar(select(Puzzle).where(Puzzle.title == title)) is not None:
-                    raise HTTPException(409, f"a puzzle titled {title!r} already exists")
-                puzzle.title = title[:100]
-        if "subtitle" in form:
-            puzzle.subtitle = subtitle
-        input_file, expected_file = form.get("input"), form.get("expected")
-        if isinstance(input_file, UploadFile) and input_file.filename:
-            data = await input_file.read()
-            if isinstance(expected_file, UploadFile) and expected_file.filename:
-                expected = await expected_file.read()
-            else:
-                expected = str(form.get("expected_text") or "").encode()
-            if not data or not expected.strip():
-                raise HTTPException(400, "input and expected answer are both required")
-            if not expected.endswith(b"\n"):
-                expected += b"\n"
-            row = None
-            if kind == "official":
-                row = session.scalar(select(PuzzleInput).where(PuzzleInput.puzzle == puzzle,
-                                                               PuzzleInput.kind == "official"))
-            if row is None:
-                row = PuzzleInput(puzzle=puzzle, kind=kind, input_path="", expected_path="")
-                session.add(row)
-            session.flush()
-            input_path, expected_path = storage.save_input(row.id, data, expected)
-            row.input_path, row.expected_path = str(input_path.resolve()), str(expected_path.resolve())
-            row.input_sha256 = hashlib.sha256(data).hexdigest()
-            row.expected_sha256 = hashlib.sha256(expected).hexdigest()
+            expected = str(form.get("expected_text") or "").strip().encode()
+        if not expected.strip():
+            return None
+        return expected if expected.endswith(b"\n") else expected + b"\n"
+
+    def store_input(session, row: PuzzleInput, data: bytes | None, expected: bytes | None) -> None:
+        """Write a new input and/or answer for a row, keeping whichever part wasn't given."""
+        session.flush()
+        if data is None:
+            data = Path(row.input_path).read_bytes()
+        if expected is None:
+            expected = Path(row.expected_path).read_bytes()
+        input_path, expected_path = storage.save_input(row.id, data, expected)
+        row.input_path, row.expected_path = str(input_path.resolve()), str(expected_path.resolve())
+        row.input_sha256 = hashlib.sha256(data).hexdigest()
+        row.expected_sha256 = hashlib.sha256(expected).hexdigest()
+
+    async def uploaded(form, field) -> bytes | None:
+        value = form.get(field)
+        if isinstance(value, UploadFile) and value.filename:
+            data = await value.read()
+            if not data:
+                raise HTTPException(400, f"{field} file is empty")
+            return data
+        return None
+
+    def check_title(session, title: str, puzzle: Puzzle | None = None) -> str:
+        if not title or len(title) > 100:
+            raise HTTPException(400, "title must be 1-100 characters")
+        clash = session.scalar(select(Puzzle).where(Puzzle.title == title))
+        if clash is not None and clash is not puzzle:
+            raise HTTPException(409, f"a puzzle titled {title!r} already exists")
+        return title
+
+    def input_summary(row: PuzzleInput | None) -> dict | None:
+        if row is None or not row.input_path or not Path(row.input_path).is_file():
+            return None
+        data, expected = Path(row.input_path).read_bytes(), Path(row.expected_path).read_bytes()
+        text = data.decode(errors="replace")
+        lines = text.splitlines()
+        preview = [line[:120] + ("…" if len(line) > 120 else "") for line in lines[:5]]
+        return {"row": row, "bytes": len(data), "lines": len(lines), "preview": preview,
+                "more_lines": max(0, len(lines) - 5), "crlf": b"\r\n" in data,
+                "expected": expected.decode(errors="replace").rstrip("\n")}
+
+    @app.post("/admin/puzzles")
+    async def admin_create_puzzle(request: Request, user: User = Depends(require_admin),
+                                  session: Session = Depends(get_session)):
+        form = await request.form()
+        puzzle = Puzzle(title=check_title(session, str(form.get("title") or "").strip()),
+                        subtitle=str(form.get("subtitle") or "").strip()[:200] or None,
+                        anonymous=form.get("anonymous") == "1")
+        session.add(puzzle)
+        data, expected = await uploaded(form, "input"), await read_answer(form)
+        if (data is None) != (expected is None):
+            raise HTTPException(400, "give both the input and the expected answer, or neither")
+        if data is not None:
+            row = PuzzleInput(puzzle=puzzle, kind="official", input_path="", expected_path="")
+            session.add(row)
+            store_input(session, row, data, expected)
         session.commit()
-        return RedirectResponse("/admin", status_code=303)
+        return RedirectResponse(f"/admin/puzzles/{puzzle.id}", status_code=303)
+
+    @app.get("/admin/puzzles/{puzzle_id}")
+    def admin_edit_puzzle_form(request: Request, puzzle_id: int, user: User = Depends(require_admin),
+                               session: Session = Depends(get_session)):
+        puzzle = get_puzzle(session, puzzle_id)
+        official = next((i for i in puzzle.inputs if i.kind == "official"), None)
+        generality = [input_summary(i) for i in puzzle.inputs if i.kind == "generality"]
+        submissions = session.scalar(select(func.count(Submission.id)).join(Entry).where(Entry.puzzle_id == puzzle.id))
+        stale = sum(1 for s in session.scalars(select(Submission).join(Entry).where(Entry.puzzle_id == puzzle.id))
+                    if boards.result_is_stale(s))
+        return render(request, "admin_puzzle.html", user, puzzle=puzzle, official=input_summary(official),
+                      generality=generality, submissions=submissions, stale=stale)
+
+    @app.post("/admin/puzzles/{puzzle_id}")
+    async def admin_edit_puzzle(request: Request, puzzle_id: int, user: User = Depends(require_admin),
+                                session: Session = Depends(get_session)):
+        puzzle = get_puzzle(session, puzzle_id)
+        form = await request.form()
+        if "title" in form:
+            puzzle.title = check_title(session, str(form.get("title") or "").strip(), puzzle)
+        if "subtitle" in form:
+            puzzle.subtitle = str(form.get("subtitle") or "").strip()[:200] or None
+        if "anonymous" in form:
+            puzzle.anonymous = form.get("anonymous") == "1"
+        data, expected = await uploaded(form, "input"), await read_answer(form)
+        if data is not None or expected is not None:
+            row = next((i for i in puzzle.inputs if i.kind == "official"), None)
+            if row is None:
+                if data is None or expected is None:
+                    raise HTTPException(400, "the first official input needs both the input and the answer")
+                row = PuzzleInput(puzzle=puzzle, kind="official", input_path="", expected_path="")
+                session.add(row)
+            store_input(session, row, data, expected)
+        session.commit()
+        return RedirectResponse(f"/admin/puzzles/{puzzle.id}", status_code=303)
+
+    @app.post("/admin/puzzles/{puzzle_id}/generality")
+    async def admin_add_generality(request: Request, puzzle_id: int, user: User = Depends(require_admin),
+                                   session: Session = Depends(get_session)):
+        puzzle = get_puzzle(session, puzzle_id)
+        form = await request.form()
+        data, expected = await uploaded(form, "input"), await read_answer(form)
+        if data is None or expected is None:
+            raise HTTPException(400, "a generality input needs both the input and the answer")
+        row = PuzzleInput(puzzle=puzzle, kind="generality", input_path="", expected_path="")
+        session.add(row)
+        store_input(session, row, data, expected)
+        session.commit()
+        return RedirectResponse(f"/admin/puzzles/{puzzle.id}", status_code=303)
+
+    @app.post("/admin/puzzles/{puzzle_id}/rerun")
+    def admin_rerun_puzzle(puzzle_id: int, user: User = Depends(require_admin),
+                           session: Session = Depends(get_session)):
+        puzzle = get_puzzle(session, puzzle_id)
+        official = next((i for i in puzzle.inputs if i.kind == "official"), None)
+        if official is None:
+            raise HTTPException(400, "this puzzle has no official input")
+        busy = {job.submission_id for job in session.scalars(
+            select(Job).where(Job.state.in_(("held", "queued", "running"))))}
+        for submission in session.scalars(select(Submission).join(Entry).where(Entry.puzzle_id == puzzle.id)):
+            if submission.id not in busy:
+                session.add(Job(submission=submission, input=official, kind="rerun", state="queued"))
+        session.commit()
+        return RedirectResponse(f"/admin/puzzles/{puzzle.id}", status_code=303)
 
     @app.post("/admin/submissions/{submission_id}/rerun")
     def admin_rerun(submission_id: int, user: User = Depends(require_admin),

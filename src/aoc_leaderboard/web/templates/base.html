@@ -32,6 +32,10 @@
     .scroll { overflow-x: auto; }
     button.link { background: none; border: none; color: var(--accent); padding: 0; text-decoration: underline; }
     .inline { display: inline; margin: 0; }
+    ol.steps { display: flex; flex-wrap: wrap; gap: 4px 0; list-style: none; padding: 0; margin: 8px 0; }
+    ol.steps li { padding: 2px 8px; border: 1px solid var(--line); margin-right: -1px; color: var(--muted); }
+    ol.steps li.done { color: var(--accent); }
+    ol.steps li.current { color: var(--bg); background: var(--accent); border-color: var(--accent); }
     button.danger { color: var(--bad); border: 1px solid var(--bad); background: none; }
   </style>
 </head>

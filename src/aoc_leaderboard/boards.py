@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from .models import Entry, Job, Puzzle, Result, Submission
+from .models import Entry, Job, Puzzle, PuzzleInput, Result, Submission
 from .scoring import Score, overall, rank, score
 
 
@@ -26,10 +26,30 @@ def official_result(submission: Submission) -> Result | None:
     return max(done, key=lambda j: j.id).result if done else None
 
 
+def current_input(puzzle: Puzzle) -> PuzzleInput | None:
+    return next((i for i in puzzle.inputs if i.kind == "official"), None)
+
+
+def measured_current_input(result: Result, puzzle: Puzzle) -> bool:
+    """True if the result was measured against the puzzle's current official input and answer."""
+    official = current_input(puzzle)
+    report = result.report or {}
+    return official is not None and report.get("input_sha256") == official.input_sha256 \
+        and report.get("expected_sha256") == official.expected_sha256
+
+
+def result_is_stale(submission: Submission) -> bool:
+    result = official_result(submission)
+    return result is not None and result.report is not None \
+        and not measured_current_input(result, submission.entry.puzzle)
+
+
 def submission_score(submission: Submission, runs: int) -> Score | None:
     result = official_result(submission)
     if result is None or result.status != "ok":
         return None
+    if not measured_current_input(result, submission.entry.puzzle):
+        return None  # measured against an input that has since been replaced
     times = [s.wall_time_ns for s in result.samples if s.phase == "measured" and s.status == "ok"]
     if len(times) != runs or any(t is None for t in times):
         return None
@@ -40,7 +60,8 @@ def scored_submissions(session: Session, puzzle: Puzzle, runs: int) -> list[Scor
     submissions = session.scalars(
         select(Submission).join(Entry).where(Entry.puzzle_id == puzzle.id)
         .options(selectinload(Submission.jobs).selectinload(Job.result).selectinload(Result.samples),
-                 selectinload(Submission.entry).selectinload(Entry.user))
+                 selectinload(Submission.entry).selectinload(Entry.user),
+                 selectinload(Submission.entry).selectinload(Entry.puzzle).selectinload(Puzzle.inputs))
     ).all()
     scored = []
     for submission in submissions:

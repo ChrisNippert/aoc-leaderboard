@@ -39,7 +39,10 @@ FAKE_BENCH = textwrap.dedent("""\
     status = "wrong_output" if mode == "wrong" else "ok"
     run = lambda i: {"status": "ok", "wall_time_ns": base + i, "rusage": {"user_time_ns": base, "max_rss_kib": 100},
                      "host": {"wall_time_ns": base * 1000}}
+    import hashlib
+    digest = lambda path: hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
     report = {"schema_version": 1, "status": status, "runner_image_id": "sha256:" + "ab" * 32,
+              "input_sha256": digest(a.input), "expected_sha256": digest(a.expected),
               "verification": {"status": status}, "warmup_runs": [],
               "measured_runs": [run(i) for i in range(int(a.runs))] if status == "ok" else [],
               "baseline_runs": [{"status": "ok", "wall_time_ns": 5}]}
@@ -70,7 +73,7 @@ def as_user(login):
 
 
 def add_puzzle(client, title="1-1"):
-    response = client.post("/admin/puzzles", headers=as_user("admin"), data={"puzzle": "new", "title": title},
+    response = client.post("/admin/puzzles", headers=as_user("admin"), data={"title": title},
                            files={"input": ("input.txt", b"1 2 3\n"), "expected": ("expected.txt", b"6\n")})
     assert response.status_code == 200  # followed the redirect to /admin
 
@@ -208,7 +211,7 @@ def test_cross_origin_post_blocked(env):
 
 def test_non_admin_cannot_add_puzzles(env):
     _, _, _, client, _ = env
-    r = client.post("/admin/puzzles", headers=as_user("mallory"), data={"puzzle": "new", "title": "x"})
+    r = client.post("/admin/puzzles", headers=as_user("mallory"), data={"title": "x"})
     assert r.status_code == 403
 
 
@@ -217,16 +220,32 @@ def test_admin_puzzle_titles(env):
     add_puzzle(client, "10-1")
     add_puzzle(client, "2-1")
     admin = as_user("admin")
-    # Duplicate titles are refused.
-    assert client.post("/admin/puzzles", headers=admin, data={"puzzle": "new", "title": "2-1"}).status_code == 409
-    # Update the subtitle of an existing puzzle, keeping its title.
-    client.post("/admin/puzzles", headers=admin, data={"puzzle": "2", "title": "", "subtitle": "Gift Shop"})
+    assert client.post("/admin/puzzles", headers=admin, data={"title": "2-1"}).status_code == 409
+    client.post("/admin/puzzles/2", headers=admin, data={"subtitle": "Gift Shop"})
     page = client.get("/", headers=admin).text
     assert page.index("2-1") < page.index("10-1") and "Gift Shop" in page
-    # Rename.
-    client.post("/admin/puzzles", headers=admin, data={"puzzle": "1", "title": "10-2"})
+    client.post("/admin/puzzles/1", headers=admin, data={"title": "10-2"})
     assert "10-2" in client.get("/puzzles/1", headers=admin).text
+    assert client.post("/admin/puzzles/1", headers=admin, data={"title": "2-1"}).status_code == 409
 
+
+def test_edit_input_makes_old_results_stale_until_rerun(env):
+    settings, rs, app, client, api = env
+    add_puzzle(client)
+    submit(client, "alice", "x", project(speed="10"))
+    drain(rs, api)
+    admin = as_user("admin")
+    page = client.get("/admin/puzzles/1", headers=admin).text
+    assert "1 2 3" in page and "<code>6</code>" in page
+    # Replace only the answer: the old result no longer counts.
+    client.post("/admin/puzzles/1", headers=admin, data={"expected_text": "7"})
+    assert "measured against an older input" in client.get("/admin/puzzles/1", headers=admin).text
+    assert "No scored submissions" in client.get("/puzzles/1", headers=admin).text
+    assert "older input" in client.get("/submissions/1", headers=as_user("alice")).text
+    # Rerun all: fresh results against the new input count again.
+    client.post("/admin/puzzles/1/rerun", headers=admin)
+    drain(rs, api)
+    assert "alice" in client.get("/puzzles/1", headers=admin).text.split("<table>")[1]
 
 def test_anonymous_puzzle_board(env):
     settings, rs, app, client, api = env
@@ -267,7 +286,7 @@ def test_prepare_wrapper_builds_in_a_copy(env, tmp_path):
     (src / "main.c").write_text("source\n")
     (src / "my build.sh").write_text('mkdir -p bin && cp main.c bin/main && echo "args $1 $2 $3 cwd $PWD"\n')
     script, run = runner.add_prepare_wrapper(src, "my build.sh", "bin/main")
-    assert run == "bin/main"
+    assert run == ("bin/main", [])
     src.chmod(0o555)  # the source is read-only during preparation
     try:
         result = subprocess.run(["bash", str(src / script), str(src), str(deps), str(out)],
@@ -324,8 +343,8 @@ def test_prepare_as_command_and_run_as_command(env, tmp_path):
     import subprocess
 
     makefile = "main:\n\tmkdir -p bin && printf '#!/bin/sh\\necho \"hi $$1 from $$(basename $$PWD)\"\\n' > bin/main\n"
-    out, target, log = run_wrapper(tmp_path, {"makefile": makefile}, "make main", "./bin/main --fast")
-    assert target == ".aoc-run"
+    out, target, log = run_wrapper(tmp_path, {"makefile": makefile}, "make main", "./bin/main --fast | cat")
+    assert target == (".aoc-run", [])
     (out / "bin" / "main").chmod(0o755)
     # The launcher cds into the project copy and execs the command, wherever it's started from.
     result = subprocess.run([str(out / ".aoc-run")], capture_output=True, text=True, cwd="/")
@@ -334,7 +353,7 @@ def test_prepare_as_command_and_run_as_command(env, tmp_path):
 
 def test_plain_run_path_made_executable(env, tmp_path):
     out, target, _ = run_wrapper(tmp_path, {"run.sh": "echo ok\n", "build.sh": "true\n"}, "build.sh", "run.sh")
-    assert target == "run.sh" and (out / "run.sh").stat().st_mode & 0o111
+    assert target == ("run.sh", []) and (out / "run.sh").stat().st_mode & 0o111
 
 
 def test_command_helpers():
@@ -344,7 +363,14 @@ def test_command_helpers():
     assert commands.plain_path("python3 sol.py") is None
     assert commands.plain_path("../x") is None and commands.plain_path("/bin/x") is None
     assert commands.launcher_script("bin/main") is None
-    assert commands.launcher_script("python3 sol.py").endswith("exec python3 sol.py\n")
+    assert commands.launcher_script("python3 sol.py").endswith("exec python3 sol.py\n")  # on PATH
+    assert commands.run_target("./main 4") == ("main", ["4"])
+    assert commands.run_target("build/day2 4") == ("build/day2", ["4"])
+    assert commands.run_target("./bin/main --depth=4 -v") == ("bin/main", ["--depth=4", "-v"])
+    assert commands.run_target("python3 sol.py | cat") == (".aoc-run", [])
+    assert commands.run_target("bin/main 'a b'") == (".aoc-run", [])
+    assert commands.launcher_script("FOO=1 bin/main").endswith("exec FOO=1 bin/main\n")
+    assert "dirname" not in commands.launcher_script("a | b")
 
 
 def test_upload_prepare_checks(env):
@@ -394,3 +420,47 @@ def test_deleting_a_running_job_stops_the_worker(env):
     client.post("/submissions/1/delete", headers=as_user("alice"))
     assert api.post(f"/v1/jobs/{job['job_id']}/heartbeat", headers=auth).status_code == 409
     assert api.post(f"/v1/jobs/{job['job_id']}/result", headers=auth, json={"status": "ok"}).status_code == 409
+
+
+def test_live_progress(env):
+    from aoc_leaderboard.web.app import progress_label, progress_steps
+
+    settings, rs, app, client, api = env
+    add_puzzle(client)
+    submit(client, "alice", "x", project())
+    auth = {"X-Worker": "home", "Authorization": f"Bearer {TOKEN}"}
+    job = api.post("/v1/claim", headers=auth).json()
+    assert "Picked up" in client.get("/submissions/1", headers=as_user("alice")).text
+    api.post(f"/v1/jobs/{job['job_id']}/heartbeat", headers=auth, json={"progress": "measured 3/10"})
+    page = client.get("/submissions/1", headers=as_user("alice")).text
+    assert "Timed runs 3 of 10" in page and 'class="current">Timed runs' in page
+    assert "Timed runs 3 of 10" in client.get("/admin", headers=as_user("admin")).text
+    assert progress_label("prepare") == "Building"
+    assert [s for _, s in progress_steps("prepare")][:5] == ["done", "done", "done", "current", "todo"]
+
+
+def test_runner_forwards_bench_progress(tmp_path):
+    script = tmp_path / "bench.py"
+    script.write_text(
+        "import sys, time\n"
+        "for step in ['prepare', 'measured 1/2', 'measured 2/2']:\n"
+        "    print('bench-progress: ' + step, file=sys.stderr, flush=True); time.sleep(1.2)\n"
+        "print('real output')\n")
+    seen = []
+    code, output = runner.run_bench([sys.executable, str(script)], 30, seen.append, 60)
+    assert code == 0 and output.strip() == "real output"
+    assert [s for s in seen if s] == ["prepare", "measured 1/2", "measured 2/2"]
+
+
+def test_missing_run_target_fails_the_build_clearly(env, tmp_path):
+    import subprocess
+
+    src, deps, out = tmp_path / "src", tmp_path / "deps", tmp_path / "out"
+    (deps / "deb").mkdir(parents=True)
+    out.mkdir()
+    src.mkdir()
+    (src / "main.cpp").write_text("x")
+    script, _ = runner.add_prepare_wrapper(src, "cp main.cpp main", "bin/main")
+    result = subprocess.run(["bash", str(src / script), str(src), str(deps), str(out)], capture_output=True, text=True)
+    assert result.returncode == 1
+    assert "run target 'bin/main' does not exist" in result.stdout and "  main" in result.stdout

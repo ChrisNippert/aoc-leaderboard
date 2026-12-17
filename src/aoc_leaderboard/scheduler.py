@@ -62,17 +62,22 @@ def claim(session: Session, worker: str, lease_seconds: int, last_user: int | No
         update(Job)
         .where(Job.id == job_id, Job.state == "queued")
         .values(state="running", worker=worker, claimed_at=current,
-                lease_expires_at=current + timedelta(seconds=lease_seconds), attempts=Job.attempts + 1)
+                lease_expires_at=current + timedelta(seconds=lease_seconds), attempts=Job.attempts + 1,
+                progress="claimed", progress_at=current)
     ).rowcount
     session.commit()
     return session.get(Job, job_id) if claimed else None
 
 
-def extend_lease(session: Session, job_id: int, worker: str, lease_seconds: int) -> bool:
+def extend_lease(session: Session, job_id: int, worker: str, lease_seconds: int,
+                 progress: str | None = None) -> bool:
+    values = {"lease_expires_at": now() + timedelta(seconds=lease_seconds)}
+    if progress:
+        values.update(progress=progress[:100], progress_at=now())
     extended = session.execute(
         update(Job)
         .where(Job.id == job_id, Job.state == "running", Job.worker == worker)
-        .values(lease_expires_at=now() + timedelta(seconds=lease_seconds))
+        .values(**values)
     ).rowcount
     session.commit()
     return bool(extended)
@@ -84,7 +89,7 @@ def expire_leases(session: Session) -> list[int]:
         select(Job).where(Job.state == "running", Job.lease_expires_at < now())
     ).all()
     for job in expired:
-        job.worker = job.lease_expires_at = None
+        job.worker = job.lease_expires_at = job.progress = None
         job.state = "failed" if job.attempts >= MAX_ATTEMPTS else "queued"
         if job.state == "failed":
             job.finished_at = now()

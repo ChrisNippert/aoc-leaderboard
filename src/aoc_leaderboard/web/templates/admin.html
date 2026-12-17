@@ -7,7 +7,7 @@
 <div class="scroll"><table>
   <tr><th>Title</th><th>Subtitle</th><th>Inputs</th><th>Names</th></tr>
   {% for p in puzzles %}
-  <tr><td><a href="/puzzles/{{ p.id }}">{{ p.title }}</a></td><td>{{ p.subtitle or "" }}</td>
+  <tr><td><a href="/admin/puzzles/{{ p.id }}">{{ p.title }}</a> <a class="muted" href="/puzzles/{{ p.id }}">board</a></td><td>{{ p.subtitle or "" }}</td>
       <td>{% for i in p.inputs %}{{ i.kind }} #{{ i.id }}{% if not loop.last %}, {% endif %}{% else %}<span class="bad">none</span>{% endfor %}</td>
       <td><form method="post" action="/admin/puzzles/{{ p.id }}/anonymous" class="inline">
         {{ "anonymous" if p.anonymous else "shown" }}
@@ -17,22 +17,14 @@
 </table></div>
 
 <form method="post" action="/admin/puzzles" enctype="multipart/form-data" class="card">
-  <strong>Add or update a puzzle</strong>
-  <label>Puzzle
-    <select name="puzzle">
-      <option value="new">New puzzle</option>
-      {% for p in puzzles %}<option value="{{ p.id }}">Update {{ p.title }}</option>{% endfor %}
-    </select>
-  </label>
-  <label>Title <input type="text" name="title" maxlength="100" placeholder="e.g. 1-1"></label>
+  <strong>New puzzle</strong>
+  <label>Title <input type="text" name="title" maxlength="100" placeholder="e.g. 1-1" required></label>
   <label>Subtitle (optional) <input type="text" name="subtitle" maxlength="200"></label>
-  <div class="muted">When updating, leave the title empty to keep it. An empty subtitle clears it.</div>
-  <label><input type="checkbox" name="anonymous" value="1"> Anonymous board (new puzzles only; toggle existing ones in the table)</label>
   <label>Input file <input type="file" name="input"></label>
   <label>Expected answer: file <input type="file" name="expected"> or text <input type="text" name="expected_text"></label>
-  <label>Kind <select name="kind"><option value="official">official (replaces the current one)</option><option value="generality">generality (extra check input)</option></select></label>
-  <p class="muted">Inputs and answers are stored privately and never shown to users. Leave the files empty to change only the title or subtitle.</p>
-  <button>Save</button>
+  <label><input type="checkbox" name="anonymous" value="1"> Anonymous board</label>
+  <p class="muted">Inputs and answers are stored privately and never shown to users. To change an existing puzzle, click its title above.</p>
+  <button>Create</button>
 </form>
 
 <h3>Users</h3>
@@ -84,9 +76,10 @@
 <h3>Queue</h3>
 {% if jobs %}
 <div class="scroll"><table>
-  <tr><th>Job</th><th>State</th><th>User</th><th>Submission</th><th>Kind</th><th>Created</th></tr>
+  <tr><th>Job</th><th>State</th><th>Step</th><th>User</th><th>Submission</th><th>Kind</th><th>Created</th></tr>
   {% for j in jobs %}
-  <tr><td>#{{ j.id }}</td><td>{{ j.state }}{% if j.worker %} ({{ j.worker }}){% endif %}</td><td>{{ j.submission.entry.user.login }}</td>
+  <tr><td>#{{ j.id }}</td><td>{{ j.state }}{% if j.worker %} ({{ j.worker }}){% endif %}</td>
+      <td>{{ j.progress|progress }}</td><td>{{ j.submission.entry.user.login }}</td>
       <td><a href="/submissions/{{ j.submission.id }}">{{ j.submission.entry.name }} v{{ j.submission.version }}</a></td>
       <td>{{ j.kind }}</td><td class="muted">{{ j.created_at.strftime("%H:%M:%S") }}</td></tr>
   {% endfor %}

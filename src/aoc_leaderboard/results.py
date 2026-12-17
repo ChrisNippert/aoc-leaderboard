@@ -55,5 +55,6 @@ def record(session: Session, job: Job, outcome: dict) -> Result:
     job.state = "done" if report is not None else "failed"
     job.finished_at = now()
     job.lease_expires_at = None
+    job.progress = None
     session.commit()
     return result

@@ -169,3 +169,20 @@ def test_expired_lease_requeues_then_fails(session):
 def test_puzzle_natural_sort():
     titles = ["10-1", "2-2", "2-1", "1-1", "bonus"]
     assert [t for t in sorted(titles, key=lambda t: Puzzle(title=t).sort_key)] == ["1-1", "2-1", "2-2", "10-1", "bonus"]
+
+
+def test_add_missing_columns(tmp_path):
+    import sqlite3
+
+    from aoc_leaderboard.db import add_missing_columns
+
+    path = tmp_path / "old.db"
+    engine = make_engine(f"sqlite:///{path}")
+    init_db(engine)
+    connection = sqlite3.connect(path)
+    connection.execute("ALTER TABLE jobs DROP COLUMN progress")
+    connection.execute("ALTER TABLE jobs DROP COLUMN attempts")
+    connection.commit()
+    connection.close()
+    assert sorted(add_missing_columns(make_engine(f"sqlite:///{path}"))) == ["jobs.attempts", "jobs.progress"]
+    assert add_missing_columns(make_engine(f"sqlite:///{path}")) == []
