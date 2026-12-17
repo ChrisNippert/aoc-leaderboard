@@ -1,0 +1,17 @@
+# Copy to config.toml and point AOC_LB_CONFIG at it.
+database_url = "sqlite:///data/leaderboard.db"
+data_dir = "data"                 # private inputs, expected outputs, source blobs
+identity_header = "X-Forwarded-User"
+# proxy_secret = "long-random-string"   # proxy must send X-Proxy-Secret
+admin_users = ["your-github-login"]
+max_queued_per_user = 10
+runs = 10
+warmup = 0
+# dev_user = "your-github-login"  # local development only, never in production
+prog_bench_dir = "../prog-bench"              # for tools/fetch_manifest.py
+bench_command = "/path/to/bench-worker/bin/bench"
+# bench_local = false             # trusted fixtures only: run on the host, no VM
+job_timeout_seconds = 3600
+max_upload_mib = 50
+max_tree_mib = 200
+max_files = 5000

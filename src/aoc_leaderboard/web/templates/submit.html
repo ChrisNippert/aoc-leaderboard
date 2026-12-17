@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Submit{% endblock %}
+{% block content %}
+<h2>Submit</h2>
+{% if error %}<div class="card error">{{ error }}</div>{% endif %}
+{% if not puzzles %}
+<p class="muted">No puzzles are open yet.</p>
+{% else %}
+<form method="post" action="/submit" enctype="multipart/form-data">
+  <label for="puzzle">Puzzle</label>
+  <select id="puzzle" name="puzzle" required>
+    {% for p in puzzles %}
+    <option value="{{ p.day }}-{{ p.part }}" {% if p.day == day and p.part == part %}selected{% endif %}>Day {{ p.day }} part {{ p.part }}{% if p.title %}: {{ p.title }}{% endif %}</option>
+    {% endfor %}
+  </select>
+
+  <label for="entry">Entry name</label>
+  <input type="text" id="entry" name="entry" value="{{ entry }}" required pattern="[a-z0-9][a-z0-9._\-]{0,63}" placeholder="e.g. simd-parser">
+  <div class="muted">Uploading to an existing entry name adds a new version.</div>
+
+  <label for="archive">Project archive (.tar.gz, .tgz, .tar or .zip)</label>
+  <input type="file" id="archive" name="archive" accept=".tar.gz,.tgz,.tar,.zip,.tar.xz">
+
+  <label for="folder">…or choose the project folder</label>
+  <input type="file" id="folder" name="folder" webkitdirectory multiple>
+  <div class="muted">Folder uploads don't keep executable bits. Your build script runs with Bash either way.</div>
+
+  <p><button type="submit">Submit</button></p>
+</form>
+
+<div class="card">
+  <strong>Project layout</strong>
+  <ul>
+    <li><code>prepare.sh</code>: build script, run as root with Bash in an offline VM. It gets three arguments: the source dir (read-only), the dependency dir (read-only), and the output dir (<code>/bench/out</code>). Put your program in the output dir. System packages installed during the build carry over into the timed runs.</li>
+    <li><code>run</code>: the executable in the output dir that gets timed. It reads the puzzle input on stdin and prints one line.</li>
+    <li>Optional <code>submission.toml</code>: <code>prepare = "build.sh"</code>, <code>run = "sol"</code>, <code>language = "Zig"</code>.</li>
+    <li>Dependencies are detected from lockfiles (Cargo.lock, package-lock.json, packages.lock.json, hashed requirements.txt). For apt packages or extra downloads, add a <code>downloads.toml</code> with <code>apt = ["pkg"]</code> or <code>[[files]]</code> entries.</li>
+  </ul>
+</div>
+{% endif %}
+{% endblock %}

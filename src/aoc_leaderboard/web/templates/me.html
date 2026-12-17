@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}My entries{% endblock %}
+{% block content %}
+<h2>My entries</h2>
+{% if entries %}
+<div class="scroll"><table>
+  <tr><th>Puzzle</th><th>Entry</th><th class="num">Versions</th><th class="num">Best</th><th>Source</th></tr>
+  {% for e in entries %}
+  <tr>
+    <td><a href="/puzzles/{{ e.puzzle.day }}/{{ e.puzzle.part }}">Day {{ e.puzzle.day }} part {{ e.puzzle.part }}</a></td>
+    <td><a href="/entries/{{ e.id }}">{{ e.name }}</a></td>
+    <td class="num">{{ e.submissions|length }}</td>
+    <td class="num">{{ best[e.id].mean_ns|ns if best[e.id] else "–" }}</td>
+    <td>{{ "public" if e.source_public else "private" }}</td>
+  </tr>
+  {% endfor %}
+</table></div>
+{% else %}
+<p class="muted">Nothing yet. <a href="/submit">Submit something</a>.</p>
+{% endif %}
+{% endblock %}

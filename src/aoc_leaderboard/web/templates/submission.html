@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}{{ entry.name }} v{{ submission.version }}{% endblock %}
+{% block content %}
+{% set busy = job and job.state in ("held", "queued", "running") %}
+<div {% if busy %}hx-get="/submissions/{{ submission.id }}" hx-trigger="every 5s" hx-select="main" hx-target="main" hx-swap="outerHTML"{% endif %}>
+<h2><a href="/entries/{{ entry.id }}">{{ entry.name }}</a> v{{ submission.version }}
+  <span class="muted">· {{ entry.user.login }} · <a href="/puzzles/{{ entry.puzzle.day }}/{{ entry.puzzle.part }}">day {{ entry.puzzle.day }} part {{ entry.puzzle.part }}</a></span></h2>
+
+{% if new %}<div class="card">Submitted. {% if same %}Note: the same code is also in your entr{{ "ies" if same|length > 1 else "y" }} {{ same|join(", ") }}.{% endif %}</div>{% endif %}
+
+<div class="card">
+  {% if busy %}
+    Job #{{ job.id }} is <strong>{{ job.state }}</strong>{% if job.state == "running" %} on {{ job.worker }}{% endif %}. This page refreshes on its own.
+  {% elif result %}
+    Status: <strong class="{{ 'ok' if result.status == 'ok' else 'bad' }}">{{ result.status }}</strong>
+    {% if score %} · mean <strong>{{ score.mean_ns|ns }}</strong> · σ {{ score.stdev_ns|ns }} · n = {{ score.n }}{% endif %}
+    {% if result.error %}<div class="bad">{{ result.error }}</div>{% endif %}
+  {% else %}
+    No result yet.
+  {% endif %}
+  <div class="muted">Language: {{ submission.language or "?" }} · build <code>{{ submission.prepare_script }}</code> · run <code>{{ submission.run_path }}</code> · tree {{ submission.tree_hash[:12] }}</div>
+  {% if user.is_admin %}
+  <form method="post" action="/admin/submissions/{{ submission.id }}/rerun" style="margin-top:8px"><button>Rerun</button></form>
+  {% endif %}
+</div>
+
+{% if result and result.samples %}
+<h3>Runs</h3>
+<div class="scroll"><table>
+  <tr><th>Phase</th><th class="num">#</th><th>Status</th><th class="num">Wall</th><th class="num">User</th><th class="num">Sys</th><th class="num">Max RSS</th><th class="num">Host wall</th></tr>
+  {% for s in result.samples %}
+  <tr>
+    <td>{{ s.phase }}</td><td class="num">{{ s.idx + 1 }}</td>
+    <td class="{{ 'ok' if s.status == 'ok' else 'bad' }}">{{ s.status }}</td>
+    <td class="num">{{ s.wall_time_ns|ns }}</td><td class="num">{{ s.user_time_ns|ns }}</td>
+    <td class="num">{{ s.system_time_ns|ns }}</td>
+    <td class="num">{% if s.max_rss_kib %}{{ s.max_rss_kib }} KiB{% else %}–{% endif %}</td>
+    <td class="num">{{ s.host_wall_time_ns|ns }}</td>
+  </tr>
+  {% endfor %}
+</table></div>
+{% endif %}
+
+{% if submission.manifest %}
+<h3>Dependencies</h3>
+<pre>{{ submission.manifest|tojson(indent=2) }}</pre>
+{% endif %}
+
+{% if visible %}
+  {% if result and result.log %}
+  <h3>Worker log</h3>
+  <pre>{{ result.log }}</pre>
+  {% endif %}
+  <h3>Source</h3>
+  <ul>{% for name, size in files %}<li><a href="/submissions/{{ submission.id }}/source/{{ name }}">{{ name }}</a> <span class="muted">{{ size }} B</span></li>{% endfor %}</ul>
+{% else %}
+  <p class="muted">Source is private.</p>
+{% endif %}
+
+{% if result and result.report and user.is_admin %}
+<details><summary>Raw report (admin)</summary><pre>{{ result.report|tojson(indent=2) }}</pre></details>
+{% endif %}
+</div>
+{% endblock %}

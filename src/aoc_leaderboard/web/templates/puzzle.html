@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Day {{ puzzle.day }} part {{ puzzle.part }}{% endblock %}
+{% block content %}
+<h2>Day {{ puzzle.day }} part {{ puzzle.part }}{% if puzzle.title %}: {{ puzzle.title }}{% endif %}</h2>
+<p>
+  {% if view == "pb" %}<strong>Personal bests</strong> · <a href="?view=entries">All entries</a>
+  {% else %}<a href="?view=pb">Personal bests</a> · <strong>All entries</strong>{% endif %}
+  · <a href="/submit?day={{ puzzle.day }}&part={{ puzzle.part }}">Submit</a>
+</p>
+{% if rows %}
+<div class="scroll"><table>
+  <tr><th class="num">#</th><th>User</th><th>Entry</th><th>Language</th><th class="num">Mean</th><th class="num">σ</th><th>Date</th></tr>
+  {% for position, row in rows %}{% set s = row.submission %}
+  <tr>
+    <td class="num">{{ position }}</td>
+    <td>{{ row.user }}</td>
+    <td><a href="/entries/{{ s.entry.id }}">{{ s.entry.name }}</a> <a class="muted" href="/submissions/{{ s.id }}">v{{ s.version }}</a></td>
+    <td>{{ s.language or "?" }}</td>
+    <td class="num">{{ row.score.mean_ns|ns }}</td>
+    <td class="num">{{ row.score.stdev_ns|ns }}</td>
+    <td class="muted">{{ s.created_at.strftime("%Y-%m-%d %H:%M") }}</td>
+  </tr>
+  {% endfor %}
+</table></div>
+<p class="muted">Rows that tie with the row above (|Δμ| ≤ (σ₁+σ₂)/2) share its rank.</p>
+{% else %}
+<p class="muted">No scored submissions yet.</p>
+{% endif %}
+{% endblock %}
