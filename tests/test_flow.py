@@ -435,10 +435,24 @@ def test_live_progress(env):
     api.post(f"/v1/jobs/{job['job_id']}/heartbeat", headers=auth, json={"progress": "measured"})
     page = client.get("/submissions/1", headers=as_user("alice")).text
     assert 'class="current">Warm-up and timed runs' in page
+    assert 'hx-sse:connect="/submissions/1/events"' in page
     assert "Warm-up and timed runs" in client.get("/admin", headers=as_user("admin")).text
     assert progress_label("measured 3/10") == "Warm-up and timed runs 3 of 10"
     assert progress_label("prepare") == "Building"
     assert [s for _, s in progress_steps("prepare")][:5] == ["done", "done", "done", "current", "todo"]
+
+    # A connection made after the job finishes still gets the final state.
+    with app.state.sessionmaker() as session:
+        session.get(Job, job["job_id"]).state = "failed"
+        session.commit()
+    response = client.get("/submissions/1/events", headers=as_user("bob"))
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.headers["x-accel-buffering"] == "no"
+    assert "data:     No result yet." in response.text
+    assert "Source is private." in response.text
+    assert response.text.endswith("event: done\ndata: complete\n\n")
+    assert "hx-sse:connect" not in client.get("/submissions/1", headers=as_user("alice")).text
 
 
 def test_runner_forwards_bench_progress(tmp_path):

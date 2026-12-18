@@ -1,12 +1,15 @@
+import asyncio
 import hashlib
+from time import monotonic
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import PlainTextResponse, RedirectResponse
+from fastapi.responses import PlainTextResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
 from .. import boards
@@ -40,6 +43,7 @@ STEPS = [("claimed", "Picked up"), ("downloading", "Downloading"), ("fetch", "Fe
          ("prepare", "Building"), ("verification", "Checking output"),
          ("measured", "Warm-up and timed runs"), ("baseline", "Baseline"), ("uploading", "Uploading results")]
 STEP_NAMES = dict(STEPS)
+BUSY_STATES = {"held", "queued", "running"}
 
 
 def progress_label(progress: str | None) -> str:
@@ -263,16 +267,66 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         submission = session.get(Submission, submission_id)
         if submission is None:
             raise HTTPException(404)
+        job = max(submission.jobs, key=lambda j: j.id, default=None)
+        return render(request, "submission.html", user, new=new, same=[s for s in same.split(",") if s],
+                      **submission_context(submission, user, job))
+
+    def submission_context(submission, user, job):
         entry = submission.entry
-        result = boards.official_result(submission)
         visible = can_view_source(user, entry)
-        files = storage.list_files(submission.tree_hash) if visible else []
-        return render(request, "submission.html", user, submission=submission, entry=entry, result=result,
-                      score=boards.submission_score(submission, settings.runs),
-                      memory=boards.submission_score(submission, settings.runs, "max_rss_kib"), visible=visible, files=files,
-                      owner=entry.user_id == user.id, new=new, same=[s for s in same.split(",") if s],
-                      can_delete=can_delete(user, entry), stale=boards.result_is_stale(submission),
-                      job=max(submission.jobs, key=lambda j: j.id) if submission.jobs else None)
+        return dict(submission=submission, entry=entry, result=boards.official_result(submission),
+                    score=boards.submission_score(submission, settings.runs),
+                    memory=boards.submission_score(submission, settings.runs, "max_rss_kib"),
+                    visible=visible, files=storage.list_files(submission.tree_hash) if visible else [],
+                    can_delete=can_delete(user, entry), stale=boards.result_is_stale(submission),
+                    job=job, busy=job is not None and job.state in BUSY_STATES)
+
+    @app.get("/submissions/{submission_id}/events")
+    async def submission_events(request: Request, submission_id: int):
+        def snapshot(previous=None):
+            with app.state.sessionmaker() as session:
+                if previous is None:
+                    user = current_user(request, session)
+                submission = session.get(Submission, submission_id)
+                if submission is None:
+                    if previous is None:
+                        raise HTTPException(404)
+                    return None, "<p>This submission is no longer available.</p>", False
+                job = session.scalar(select(Job).where(Job.submission_id == submission_id)
+                                     .order_by(Job.id.desc()).limit(1))
+                state = (job.id, job.state, job.worker, job.progress) if job else ()
+                if state == previous:
+                    return state, None, True
+                if previous is not None:
+                    try:
+                        user = current_user(request, session)
+                    except (LoginRequired, HTTPException):
+                        return None, "<p>Reload this page to sign in again.</p>", False
+                context = submission_context(submission, user, job)
+                html = render(request, "_submission_status.html", user, **context).body.decode()
+                return state, html, context["busy"]
+
+        initial = await run_in_threadpool(snapshot)
+
+        async def events():
+            state, html, busy = initial
+            last_sent = monotonic()
+            while True:
+                if html is not None:
+                    # Each line of an SSE payload needs its own data field.
+                    yield "".join(f"data: {line}\n" for line in html.splitlines()) + "\n"
+                    last_sent = monotonic()
+                if not busy:
+                    yield "event: done\ndata: complete\n\n"
+                    return
+                if monotonic() - last_sent >= 15:
+                    yield ": keep-alive\n\n"
+                    last_sent = monotonic()
+                await asyncio.sleep(1)
+                state, html, busy = await run_in_threadpool(snapshot, state)
+
+        return StreamingResponse(events(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
     @app.get("/submissions/{submission_id}/source/{path:path}")
     def submission_source(submission_id: int, path: str, user: User = Depends(current_user),

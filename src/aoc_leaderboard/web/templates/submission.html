@@ -1,116 +1,14 @@
 {% extends "base.html" %}
 {% block title %}{{ entry.name }} v{{ submission.version }}{% endblock %}
 {% block content %}
-{% set busy = job and job.state in ("held", "queued", "running") %}
-<div {% if busy %}hx-get="/submissions/{{ submission.id }}" hx-trigger="every 3s" hx-select="main" hx-target="main" hx-swap="outerHTML"{% endif %}>
 <h2><a href="/entries/{{ entry.id }}">{{ entry.name }}</a> v{{ submission.version }}
   <span class="muted">· {{ name(entry.user, entry.puzzle) }} · <a href="/puzzles/{{ entry.puzzle.id }}">{{ entry.puzzle.title }}</a></span></h2>
 
 {% if new %}<div class="card">Submitted. {% if same %}Note: the same code is also in your entr{{ "ies" if same|length > 1 else "y" }} {{ same|join(", ") }}.{% endif %}</div>{% endif %}
 
-<div class="card">
-  {% if busy %}
-    {% if job.state == "running" %}
-    Job #{{ job.id }} on <strong>{{ job.worker }}</strong>: <strong>{{ job.progress|progress or "running" }}</strong>
-    <ol class="steps">
-      {% for label, state in progress_steps(job.progress) %}<li class="{{ state }}">{{ label }}</li>{% endfor %}
-    </ol>
-    {% else %}
-    Job #{{ job.id }} is <strong>{{ job.state }}</strong>{% if job.state == "held" %} (you have other jobs waiting){% endif %}.
-    {% endif %}
-    <div class="muted">This page refreshes on its own.</div>
-  {% elif result %}
-    Status: <strong class="{{ 'ok' if result.status == 'ok' else 'bad' }}">{{ result.status }}</strong>
-    {% if score %} · mean <strong>{{ score.mean_ns|ns }}</strong> · σ {{ score.stdev_ns|ns }} · n = {{ score.n }}{% endif %}
-    {% if memory %} · peak RAM <strong>{{ memory.mean_ns|kib }}</strong>{% endif %}
-    {% if submission.code_tokens is not none %}<div class="muted">Code size: {{ submission.code_tokens }} tokens · {{ submission.code_lines }} lines with code · {{ submission.code_bytes }} bytes in {{ submission.code_files }} file{{ "s" if submission.code_files != 1 }}</div>{% endif %}
-    {% if result.error %}<div class="bad">{{ result.error }}</div>{% endif %}
-    {% if stale %}<div class="bad">This result was measured against an older input for this puzzle, so it doesn't count on the board until it's rerun.</div>{% endif %}
-    {% set v = (result.report or {}).get("verification") or {} %}
-    {% if v.get("stderr") and visible %}
-    <div>Your program's stderr from the check run:</div><pre>{{ v.get("stderr") }}</pre>
-    {% endif %}
-    {% if v.get("status") == "exit_error" %}
-    <div class="bad">The program exited with status {{ v.get("exit_code") }} on the check run, before any timed runs.{% if not v.get("stderr") %} It wrote nothing to stderr.{% endif %}</div>
-    {% endif %}
-    {% if v.get("status") == "launch_error" %}
-    <div class="bad">Couldn't start <code>{{ submission.run_path }}</code>: {{ v.get("error") }}. After the build, it must exist inside your project and be executable. Check that your build creates it at that path.</div>
-    {% endif %}
-    {# The first failed run: the check run, else the first failed warm-up or timed run. #}
-    {% set report = result.report or {} %}
-    {% set runs = (report.get("warmup_runs") or []) + (report.get("measured_runs") or []) %}
-    {% set failed = v if v.get("status") not in (None, "ok") else (runs|rejectattr("status", "equalto", "ok")|first) %}
-    {% if failed %}
-    {% set where = "on the check run, before any timed runs" if failed is sameas v else "on a timed run, after the check run passed" %}
-    {% set limit = (report.get("limits") or {}).get("timeout_seconds") %}
-    {% set st = failed.get("status") %}
-    {% if st == "timeout" %}
-    <div class="bad">The program was still running after {{ limit or "the" }} seconds {{ where }}, so it was stopped. Check that <code>{{ submission.run_path }}</code> is the right program for this puzzle and finishes on its input.</div>
-    {% elif st == "wrong_output" %}
-    <div class="bad">The program printed a different answer from the expected one {{ where }}.</div>
-    {% elif st == "crashed" %}
-    <div class="bad">The program was killed by signal {{ failed.get("signal") }} {{ where }}{% if failed.get("signal") == 11 %} (a segmentation fault){% elif failed.get("signal") == 6 %} (an abort){% endif %}.</div>
-    {% elif st == "output_limit" %}
-    <div class="bad">The program printed more output than allowed {{ where }}.</div>
-    {% elif st == "background_process" %}
-    <div class="bad">The program left processes running after it exited {{ where }}. Wait for everything it starts before exiting.</div>
-    {% elif st == "exit_error" and failed is not sameas v %}
-    <div class="bad">The program exited with status {{ failed.get("exit_code") }} {{ where }}.</div>
-    {% elif st == "harness_error" %}
-    <div class="bad">The benchmark itself failed {{ where }}, not your program: {{ failed.get("error") }}. An admin can rerun it.</div>
-    {% endif %}
-    {% endif %}
-  {% else %}
-    No result yet.
-  {% endif %}
-  <div class="muted">Language: {{ submission.language or "?" }} · category: {{ categories.get(submission.category, submission.category) }} · build <code>{{ submission.prepare_script }}</code> · run <code>{{ submission.run_path }}</code> · tree {{ submission.tree_hash[:12] }}</div>
-  <div style="margin-top:8px">
-  {% if user.is_admin %}
-  <form method="post" action="/admin/submissions/{{ submission.id }}/rerun" class="inline"><button>Rerun</button></form>
-  {% endif %}
-  {% if can_delete %}
-  <form method="post" action="/submissions/{{ submission.id }}/delete" class="inline"
-        onsubmit="return confirm('Delete v{{ submission.version }} of {{ entry.name }}? Its results are removed from the leaderboard. This cannot be undone.')">
-    <button class="danger">Delete this version</button></form>
-  {% endif %}
-  </div>
-</div>
-
-{% if result and result.samples %}
-<h3>Runs</h3>
-<div class="scroll"><table>
-  <tr><th>Phase</th><th class="num">#</th><th>Status</th><th class="num">Wall</th><th class="num">User</th><th class="num">Sys</th><th class="num">Max RSS</th><th class="num">Host wall</th></tr>
-  {% for s in result.samples %}
-  <tr>
-    <td>{{ s.phase }}</td><td class="num">{{ s.idx + 1 }}</td>
-    <td class="{{ 'ok' if s.status == 'ok' else 'bad' }}">{{ s.status }}</td>
-    <td class="num">{{ s.wall_time_ns|ns }}</td><td class="num">{{ s.user_time_ns|ns }}</td>
-    <td class="num">{{ s.system_time_ns|ns }}</td>
-    <td class="num">{% if s.max_rss_kib %}{{ s.max_rss_kib }} KiB{% else %}–{% endif %}</td>
-    <td class="num">{{ s.host_wall_time_ns|ns }}</td>
-  </tr>
-  {% endfor %}
-</table></div>
+{% if busy %}
+<div hx-sse:connect="/submissions/{{ submission.id }}/events" hx-sse:close="done"
+     hx-target="#submission-status"></div>
 {% endif %}
-
-{% if submission.manifest %}
-<h3>Dependencies</h3>
-<pre>{{ submission.manifest|tojson(indent=2) }}</pre>
-{% endif %}
-
-{% if visible %}
-  {% if result and result.log %}
-  <h3>Worker log</h3>
-  <pre>{{ result.log }}</pre>
-  {% endif %}
-  <h3>Source</h3>
-  <ul>{% for name, size in files %}<li><a href="/submissions/{{ submission.id }}/source/{{ name }}">{{ name }}</a> <span class="muted">{{ size }} B</span></li>{% endfor %}</ul>
-{% else %}
-  <p class="muted">Source is private.</p>
-{% endif %}
-
-{% if result and result.report and user.is_admin %}
-<details><summary>Raw report (admin)</summary><pre>{{ result.report|tojson(indent=2) }}</pre></details>
-{% endif %}
-</div>
+<div id="submission-status">{% include "_submission_status.html" %}</div>
 {% endblock %}
