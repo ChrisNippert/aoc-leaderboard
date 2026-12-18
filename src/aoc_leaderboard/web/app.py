@@ -124,6 +124,30 @@ def can_view_source(user: User, entry: Entry) -> bool:
     return user.is_admin or entry.user_id == user.id or entry.source_public
 
 
+async def stream_events(snapshot, interval):
+    initial = await run_in_threadpool(snapshot)
+
+    async def events():
+        state, html, busy = initial
+        last_sent = monotonic()
+        while True:
+            if html is not None:
+                # Each line of an SSE payload needs its own data field.
+                yield "".join(f"data: {line}\n" for line in html.splitlines()) + "\n"
+                last_sent = monotonic()
+            if not busy:
+                yield "event: done\ndata: complete\n\n"
+                return
+            if monotonic() - last_sent >= 15:
+                yield ": keep-alive\n\n"
+                last_sent = monotonic()
+            await asyncio.sleep(interval)
+            state, html, busy = await run_in_threadpool(snapshot, state)
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or load_settings()
     if settings.database_url.startswith("sqlite:///") and not settings.database_url.startswith("sqlite:///:"):
@@ -370,27 +394,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 html = render(request, "_submission_status.html", user, **context).body.decode()
                 return state, html, context["busy"]
 
-        initial = await run_in_threadpool(snapshot)
-
-        async def events():
-            state, html, busy = initial
-            last_sent = monotonic()
-            while True:
-                if html is not None:
-                    # Each line of an SSE payload needs its own data field.
-                    yield "".join(f"data: {line}\n" for line in html.splitlines()) + "\n"
-                    last_sent = monotonic()
-                if not busy:
-                    yield "event: done\ndata: complete\n\n"
-                    return
-                if monotonic() - last_sent >= 15:
-                    yield ": keep-alive\n\n"
-                    last_sent = monotonic()
-                await asyncio.sleep(1)
-                state, html, busy = await run_in_threadpool(snapshot, state)
-
-        return StreamingResponse(events(), media_type="text/event-stream",
-                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+        return await stream_events(snapshot, interval=1)
 
     @app.get("/submissions/{submission_id}/source/{path:path}")
     def submission_source(submission_id: int, path: str, user: User = Depends(current_user),
@@ -478,18 +482,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # --- admin ---
 
-    @app.get("/admin")
-    def admin(request: Request, user: User = Depends(require_admin), session: Session = Depends(get_session)):
-        puzzles = puzzle_list(session)
-        jobs = session.scalars(select(Job).where(Job.state.in_(("held", "queued", "running")))
+    def admin_live_context(session):
+        jobs = session.scalars(select(Job).where(Job.state.in_(BUSY_STATES))
                                .order_by(Job.created_at)).all()
         recent = session.scalars(select(Job).where(Job.state.in_(("done", "failed")))
                                  .order_by(Job.finished_at.desc()).limit(20)).all()
         workers = session.scalars(select(Worker).order_by(Worker.name)).all()
+        return dict(jobs=jobs, recent=recent, workers=workers,
+                    online_seconds=settings.worker_online_seconds, now=now())
+
+    @app.get("/admin")
+    def admin(request: Request, user: User = Depends(require_admin), session: Session = Depends(get_session)):
+        puzzles = puzzle_list(session)
         users = session.scalars(select(User).order_by(User.login)).all()
-        return render(request, "admin.html", user, puzzles=puzzles, jobs=jobs, recent=recent, error=None,
-                      workers=workers, online_seconds=settings.worker_online_seconds, now=now(), users=users,
-                      new_key=None)
+        return render(request, "admin.html", user, puzzles=puzzles, users=users, error=None, new_key=None,
+                      **admin_live_context(session))
+
+    @app.get("/admin/events")
+    async def admin_events(request: Request):
+        def snapshot(previous=None):
+            with app.state.sessionmaker() as session:
+                try:
+                    user = require_admin(current_user(request, session))
+                except (LoginRequired, HTTPException):
+                    if previous is None:
+                        raise
+                    return None, "<p>Reload this page to sign in again.</p>", False
+                html = render(request, "_admin_live.html", user, **admin_live_context(session)).body.decode()
+                return html, html if html != previous else None, True
+
+        return await stream_events(snapshot, interval=3)
 
     def show_key(request, user, session, member: User, key: str):
         """Re-render the admin page with a one-time key notice."""

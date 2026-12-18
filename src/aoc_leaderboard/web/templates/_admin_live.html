@@ -1,0 +1,35 @@
+<h3>Workers</h3>
+{% if workers %}
+<div class="scroll"><table>
+  <tr><th>Worker</th><th>Status</th><th>Last seen (UTC)</th><th>Info</th></tr>
+  {% for w in workers %}{% set online = w.last_seen_at and (now - w.last_seen_at).total_seconds() < online_seconds %}
+  <tr><td>{{ w.name }}</td><td class="{{ 'ok' if online else 'bad' }}">{{ "online" if online else "offline" }}</td>
+      <td class="muted">{{ w.last_seen_at.strftime("%Y-%m-%d %H:%M:%S") if w.last_seen_at else "never" }}</td>
+      <td class="muted">{% for k, v in (w.info or {}).items() %}{{ k }}={{ v }} {% endfor %}</td></tr>
+  {% endfor %}
+</table></div>
+{% else %}<p class="muted">No worker has connected yet.</p>{% endif %}
+
+<h3>Queue</h3>
+{% if jobs %}
+<div class="scroll"><table>
+  <tr><th>Job</th><th>State</th><th>Input</th><th>Step</th><th>User</th><th>Submission</th><th>Kind</th><th>Created</th></tr>
+  {% for j in jobs %}
+  <tr><td>#{{ j.id }}</td><td>{{ j.state }}{% if j.worker %} ({{ j.worker }}){% endif %}</td>
+      <td>{{ j.input.label }}</td><td>{{ j.progress|progress }}</td><td>{{ j.submission.entry.user.login }}</td>
+      <td><a href="/submissions/{{ j.submission.id }}">{{ j.submission.entry.name }} v{{ j.submission.version }}</a></td>
+      <td>{{ j.kind }}</td><td class="muted">{{ j.created_at.strftime("%H:%M:%S") }}</td></tr>
+  {% endfor %}
+</table></div>
+{% else %}<p class="muted">Queue is empty.</p>{% endif %}
+
+<h3>Recently finished</h3>
+<div class="scroll"><table>
+  <tr><th>Job</th><th>Result</th><th>User</th><th>Submission</th><th>Finished</th></tr>
+  {% for j in recent %}
+  <tr><td>#{{ j.id }}</td><td class="{{ 'ok' if j.result and j.result.status == 'ok' else 'bad' }}">{{ j.result.status if j.result else j.state }}</td>
+      <td>{{ j.submission.entry.user.login }}</td>
+      <td><a href="/submissions/{{ j.submission.id }}">{{ j.submission.entry.name }} v{{ j.submission.version }}</a></td>
+      <td class="muted">{{ j.finished_at.strftime("%Y-%m-%d %H:%M:%S") if j.finished_at else "" }}</td></tr>
+  {% endfor %}
+</table></div>
