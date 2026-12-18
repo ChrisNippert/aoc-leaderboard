@@ -490,12 +490,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def store_input(session, row: PuzzleInput, data: bytes | None, expected: bytes | None) -> None:
         """Write a new input and/or answer for a row, keeping whichever part wasn't given."""
         session.flush()
+        input_file, expected_file = storage.input_files(row.id)
         if data is None:
-            data = Path(row.input_path).read_bytes()
+            data = input_file.read_bytes()
         if expected is None:
-            expected = Path(row.expected_path).read_bytes()
+            expected = expected_file.read_bytes()
         input_path, expected_path = storage.save_input(row.id, data, expected)
-        row.input_path, row.expected_path = str(input_path.resolve()), str(expected_path.resolve())
+        # Recorded for reference only; files are always looked up by id (Storage.input_files).
+        row.input_path, row.expected_path = str(input_path), str(expected_path)
         row.input_sha256 = hashlib.sha256(data).hexdigest()
         row.expected_sha256 = hashlib.sha256(expected).hexdigest()
 
@@ -517,9 +519,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return title
 
     def input_summary(row: PuzzleInput | None) -> dict | None:
-        if row is None or not row.input_path or not Path(row.input_path).is_file():
+        if row is None:
             return None
-        data, expected = Path(row.input_path).read_bytes(), Path(row.expected_path).read_bytes()
+        input_file, expected_file = storage.input_files(row.id)
+        if not input_file.is_file():
+            return None
+        data, expected = input_file.read_bytes(), expected_file.read_bytes()
         text = data.decode(errors="replace")
         lines = text.splitlines()
         preview = [line[:120] + ("…" if len(line) > 120 else "") for line in lines[:5]]

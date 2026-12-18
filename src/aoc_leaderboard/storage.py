@@ -61,6 +61,12 @@ class Storage:
     def input_dir(self, input_id: int) -> Path:
         return self.root / "inputs" / str(input_id)
 
+    def input_files(self, input_id: int) -> tuple[Path, Path]:
+        """An input's file and expected answer. Always found by id under the data directory, so a
+        database moved to another host (or data_dir) keeps working whatever paths it recorded."""
+        directory = self.input_dir(input_id)
+        return directory / "input", directory / "expected"
+
     def save_input(self, input_id: int, data: bytes, expected: bytes) -> tuple[Path, Path]:
         directory = self.input_dir(input_id)
         directory.mkdir(parents=True, exist_ok=True)

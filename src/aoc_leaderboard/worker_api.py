@@ -111,8 +111,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                                      Job.worker == worker).limit(1))
         if leased is None:
             raise HTTPException(403, "no leased job uses this input")
-        return FileResponse(row.input_path if which == "input" else row.expected_path,
-                            media_type="application/octet-stream")
+        input_file, expected_file = storage.input_files(row.id)
+        path = input_file if which == "input" else expected_file
+        if not path.is_file():
+            raise HTTPException(404, "input file missing on the server")
+        return FileResponse(path, media_type="application/octet-stream")
 
     @app.post("/v1/jobs/{job_id}/heartbeat")
     def heartbeat(job_id: int, body: dict | None = None, worker: str = Depends(worker_dep),

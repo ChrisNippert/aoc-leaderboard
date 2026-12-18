@@ -595,3 +595,20 @@ def test_rules_page_is_public(env):
     assert page.status_code == 200 and "Fair play" in page.text and "Sign in" in page.text
     assert f"=&nbsp;{settings.runs} times" in page.text
     assert 'href="/rules"' in client.get("/", headers=as_user("alice")).text
+
+
+def test_inputs_survive_a_moved_data_dir(env):
+    from aoc_leaderboard.models import PuzzleInput, Submission
+
+    settings, rs, app, client, api = env
+    add_puzzle(client)
+    # A database copied from another host still records that host's absolute paths.
+    with app.state.sessionmaker() as session:
+        for row in session.query(PuzzleInput):
+            row.input_path = row.expected_path = "/elsewhere/data/inputs/1/input"
+        session.commit()
+    assert "No official input" not in client.get("/admin/puzzles/1", headers=as_user("admin")).text
+    submit(client, "alice", "x", project())
+    drain(rs, api)
+    with app.state.sessionmaker() as session:
+        assert session.query(Submission).one().jobs[0].result.status == "ok"
