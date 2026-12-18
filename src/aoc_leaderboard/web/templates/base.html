@@ -77,6 +77,15 @@
     .fraction > span:first-child { border-bottom: 1px solid currentColor; padding: 0 3px; }
     .sum { display: inline-flex; flex-direction: column; align-items: center; line-height: 1; font-size: 12px; }
     .sum .sigma { font-size: 26px; }
+    .section-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    .section-head h3 { margin: 20px 0 8px; }
+    dialog { color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+             padding: 4px 20px 16px; width: min(520px, calc(100% - 32px)); box-sizing: border-box; }
+    dialog::backdrop { background: rgb(0 0 0 / .45); }
+    dialog input[type=text] { width: 100%; }
+    .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+    button.link.bad { color: var(--bad); }
+    .output-head { margin: 12px 0 4px; }
     .tag { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
            color: var(--bg); background: var(--accent); }
     .scroll { overflow-x: auto; }

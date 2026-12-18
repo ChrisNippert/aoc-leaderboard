@@ -17,8 +17,10 @@
     {% if result.error %}<div class="bad">{{ result.error }}</div>{% endif %}
     {% if stale %}<div class="bad">This result was measured against an older input for this puzzle, so it doesn't count on the board until it's rerun.</div>{% endif %}
     {% set v = (result.report or {}).get("verification") or {} %}
-    {% if v.get("stderr") and visible %}
-    <div>Your program's stderr from the check run:</div><pre>{{ v.get("stderr") }}</pre>
+    {% if visible and (v.get("stdout") or v.get("stderr")) %}
+    <h4 class="output-head">What the program printed on the check run</h4>
+    {% if v.get("stdout") %}<div class="muted">stdout (the start, up to 4 KiB)</div><pre>{{ v.get("stdout") }}</pre>{% endif %}
+    {% if v.get("stderr") %}<div class="muted">stderr (the end, up to 4 KiB)</div><pre>{{ v.get("stderr") }}</pre>{% endif %}
     {% endif %}
     {% if v.get("status") == "exit_error" %}
     <div class="bad">The program exited with status {{ v.get("exit_code") }} on the check run, before any timed runs.{% if not v.get("stderr") %} It wrote nothing to stderr.{% endif %}</div>

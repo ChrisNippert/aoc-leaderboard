@@ -633,3 +633,45 @@ def test_inputs_survive_a_moved_data_dir(env):
     drain(rs, api)
     with app.state.sessionmaker() as session:
         assert session.query(Submission).one().jobs[0].result.status == "ok"
+
+
+def test_admin_deletes_a_user_and_everything_they_made(env):
+    from aoc_leaderboard.models import Entry, Job, LoginSession, Submission, User
+
+    settings, rs, app, client, api = env
+    add_puzzle(client)
+    submit(client, "bob", "x", project(speed="10"))
+    submit(client, "alice", "y", project(speed="20"))
+    drain(rs, api)
+    with app.state.sessionmaker() as session:
+        bob = session.query(User).filter_by(login="bob").one().id
+        admin = session.query(User).filter_by(login="admin").one().id
+    assert client.post(f"/admin/users/{admin}/delete", headers=as_user("admin")).status_code == 400
+    assert client.post(f"/admin/users/{bob}/delete", headers=as_user("alice")).status_code in (403, 404)
+    r = client.post(f"/admin/users/{bob}/delete", headers=as_user("admin"), follow_redirects=False)
+    assert r.status_code == 303
+    with app.state.sessionmaker() as session:
+        assert session.get(User, bob) is None
+        assert session.query(Entry).count() == session.query(Submission).count() == session.query(Job).count() == 1
+        assert session.query(LoginSession).filter_by(user_id=bob).count() == 0
+    page = client.get("/admin", headers=as_user("admin")).text
+    assert 'id="new-puzzle"' in page and 'id="invite"' in page and "/delete" in page
+
+
+def test_failed_check_run_shows_program_output(env):
+    from aoc_leaderboard.models import Result
+
+    settings, rs, app, client, api = env
+    add_puzzle(client)
+    submit(client, "alice", "x", project(speed="10"))
+    drain(rs, api)
+    with app.state.sessionmaker() as session:
+        result = session.query(Result).one()
+        result.status = "wrong_output"
+        result.report = {**result.report, "status": "wrong_output",
+                         "verification": {"status": "wrong_output", "stdout": "answer 41\n", "stderr": "debug!\n"}}
+        session.commit()
+    page = client.get("/submissions/1", headers=as_user("alice")).text
+    assert "answer 41" in page and "debug!" in page and "What the program printed" in page
+    assert "answer 41" in client.get("/submissions/1", headers=as_user("admin")).text
+    assert "answer 41" not in client.get("/submissions/1", headers=as_user("bob")).text

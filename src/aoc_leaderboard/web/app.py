@@ -9,7 +9,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
@@ -17,7 +17,7 @@ from starlette.datastructures import UploadFile
 from .. import boards
 from ..config import Settings, load_settings
 from ..db import init_db, make_engine
-from ..models import CATEGORIES, Entry, Job, Puzzle, PuzzleInput, Submission, User, Worker
+from ..models import CATEGORIES, Entry, Job, LoginSession, Puzzle, PuzzleInput, Submission, User, Worker
 from ..names import Namer
 from ..scheduler import now, release_held
 from ..storage import Storage
@@ -473,6 +473,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if member is None:
             raise HTTPException(404)
         return show_key(request, user, session, member, issue_key(session, member))
+
+    @app.post("/admin/users/{user_id}/delete")
+    def admin_delete_user(user_id: int, user: User = Depends(require_admin), session: Session = Depends(get_session)):
+        """Remove a user with all their entries, versions, jobs and results, and sign them out."""
+        member = session.get(User, user_id)
+        if member is None:
+            raise HTTPException(404)
+        if member.id == user.id:
+            raise HTTPException(400, "can't delete yourself")
+        for entry in session.scalars(select(Entry).where(Entry.user_id == member.id)).all():
+            for submission in list(entry.submissions):
+                delete_submission(session, submission)
+        session.execute(delete(LoginSession).where(LoginSession.user_id == member.id))
+        session.delete(member)
+        session.commit()
+        return RedirectResponse("/admin", status_code=303)
 
     @app.post("/admin/users/{user_id}/disabled")
     async def admin_disable_user(request: Request, user_id: int, user: User = Depends(require_admin),
