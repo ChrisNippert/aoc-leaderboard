@@ -4,7 +4,7 @@ import shutil
 import re
 from time import monotonic
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse, StreamingResponse
@@ -237,9 +237,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def healthz():
         return {"ok": True}
 
+    FILTER_COOKIE = "board_filters"
+    FILTER_DEFAULTS = {"language": "", "category": DEFAULT_CATEGORY, "by": "time"}
+
+    def remembered_filters(request: Request):
+        """With no filters in the URL, redirect to the same page with the viewer's last filters, so
+        they follow the viewer around and the URL always says what is shown."""
+        if any(key in request.query_params for key in FILTER_DEFAULTS):
+            return None
+        saved = {k: v for k, v in parse_qsl(request.cookies.get(FILTER_COOKIE, ""), keep_blank_values=True)
+                 if k in FILTER_DEFAULTS}
+        if not saved:
+            return None
+        query = urlencode({**dict(request.query_params), **saved})
+        return RedirectResponse(f"{request.url.path}?{query}", status_code=303)
+
+    def remember_filters(response, only: boards.Filter, by: str):
+        chosen = {"language": only.language, "category": only.category or "all", "by": by}
+        changed = {k: v for k, v in chosen.items() if v != FILTER_DEFAULTS[k]}
+        if changed:
+            response.set_cookie(FILTER_COOKIE, urlencode(changed), max_age=365 * 86400, httponly=True,
+                                secure=settings.cookie_secure, samesite="lax")
+        else:
+            response.delete_cookie(FILTER_COOKIE)
+        return response
+
     @app.get("/")
     def index(request: Request, language: str = "", category: str = DEFAULT_CATEGORY, by: str = "time",
               user: User = Depends(current_user), session: Session = Depends(get_session)):
+        if (redirect := remembered_filters(request)) is not None:
+            return redirect
         only = board_filter(language, category)
         by = by if by in boards.METRICS else "time"
         puzzles = puzzle_list(session)
@@ -247,25 +274,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         for puzzle in puzzles:
             rows = boards.board(session, puzzle, settings.runs, only=only, metric=by)
             leaders[puzzle.id] = rows[0][1] if rows else None
-        return render(request, "index.html", user, puzzles=puzzles, leaders=leaders,
-                      standings=boards.standings(session, settings.runs, only, by),
-                      standings_anonymous=any(p.anonymous for p in puzzles),
-                      only=only, by=by, languages=boards.languages(session))
+        return remember_filters(render(
+            request, "index.html", user, puzzles=puzzles, leaders=leaders,
+            standings=boards.standings(session, settings.runs, only, by),
+            standings_anonymous=any(p.anonymous for p in puzzles),
+            only=only, by=by, languages=boards.languages(session)), only, by)
 
     @app.get("/puzzles/{puzzle_id}")
     def puzzle_board(request: Request, puzzle_id: int, view: str = "pb", language: str = "", category: str = DEFAULT_CATEGORY,
                      by: str = "time", input: int | None = None, user: User = Depends(current_user),
                      session: Session = Depends(get_session)):
         puzzle = get_puzzle(session, puzzle_id)
+        if (redirect := remembered_filters(request)) is not None:
+            return redirect
         view = "entries" if view == "entries" else "pb"
         only = board_filter(language, category)
         by = by if by in boards.METRICS else "time"
         timed = puzzle.timed_inputs
         tab = next((i for i in timed if i.id == input), None) if len(timed) > 1 else None
-        return render(request, "puzzle.html", user, puzzle=puzzle, view=view, only=only, by=by,
-                      languages=boards.languages(session, puzzle), timed=timed, tab=tab,
-                      limits=puzzle_limits(puzzle), sizes={i.id: input_size(i) for i in puzzle.inputs},
-                      rows=boards.board(session, puzzle, settings.runs, view, only, by, tab.id if tab else None))
+        return remember_filters(render(
+            request, "puzzle.html", user, puzzle=puzzle, view=view, only=only, by=by,
+            languages=boards.languages(session, puzzle), timed=timed, tab=tab,
+            limits=puzzle_limits(puzzle), sizes={i.id: input_size(i) for i in puzzle.inputs},
+            rows=boards.board(session, puzzle, settings.runs, view, only, by, tab.id if tab else None)), only, by)
 
     def puzzle_limits(puzzle: Puzzle) -> dict:
         """The limits that apply to a puzzle: its own, else the site defaults (None: the worker's)."""

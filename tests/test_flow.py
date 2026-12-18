@@ -893,3 +893,25 @@ def test_boards_default_to_human_entries(env):
     everyone = client.get("/puzzles/1?category=all", headers=as_user("bob")).text
     assert ">alice<" in everyone and 'value="all" selected' in everyone and "category=all" in everyone
     assert ">alice<" in client.get("/puzzles/1?category=ai", headers=as_user("bob")).text
+
+
+def test_filters_follow_you_around(env):
+    from fastapi.testclient import TestClient
+
+    settings, rs, app, client, api = env
+    add_puzzle(client)
+    add_puzzle(client, "1-2")
+    client = TestClient(app, base_url="https://testserver")  # the filter cookie is HTTPS-only
+    r = client.get("/puzzles/1?category=all&by=memory", headers=as_user("bob"))
+    assert r.status_code == 200 and 'value="all" selected' in r.text
+    # Another board and the front page, opened without filters, redirect to the remembered ones.
+    r = client.get("/puzzles/2", headers=as_user("bob"), follow_redirects=False)
+    assert r.status_code == 303 and "category=all" in r.headers["location"] and "by=memory" in r.headers["location"]
+    r = client.get("/?", headers=as_user("bob"), follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("/?")
+    page = client.get("/puzzles/2?view=entries", headers=as_user("bob"), follow_redirects=False)
+    assert page.status_code == 303 and "view=entries" in page.headers["location"]
+    assert "reset filters" in client.get("/puzzles/2", headers=as_user("bob")).text
+    # Resetting forgets them.
+    client.get("/puzzles/2?category=human", headers=as_user("bob"))
+    assert client.get("/puzzles/1", headers=as_user("bob"), follow_redirects=False).status_code == 200
