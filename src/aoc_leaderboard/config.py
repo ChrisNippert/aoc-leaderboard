@@ -36,7 +36,7 @@ class Settings:
     max_queued_per_user: int = 10
     # Benchmark parameters sent to workers with every job.
     runs: int = 10
-    warmup: int = 0
+    warmup: int = 2
     # Development only: act as this user when the identity header is missing.
     dev_user: str | None = None
     max_upload_mib: int = 50

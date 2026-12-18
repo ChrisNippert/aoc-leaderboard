@@ -43,7 +43,9 @@ A project folder or archive with:
   with `/bench/src`, `/bench/deps` and `/bench/out` as arguments. Packages it
   installs persist into the timed runs.
 - `run`: executable under `/bench/out` that reads stdin and prints the answer.
-- Optional `submission.toml`: `prepare`, `run`, `language`.
+- Optional `submission.toml`: `prepare`, `run`, `language`, `category`
+  (`"human"` by default, `"ai-assisted"` or `"ai"`: how the code was written,
+  disclosed by the author; boards filter on it).
 - Optional `downloads.toml`: `apt`, `oci`, `[[files]]` extras for the fetch
   manifest. Lockfile ecosystems (Cargo, npm, NuGet, PyPI) are detected.
 

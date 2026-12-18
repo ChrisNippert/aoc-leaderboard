@@ -12,12 +12,13 @@ from starlette.datastructures import UploadFile
 from .. import boards
 from ..config import Settings, load_settings
 from ..db import init_db, make_engine
-from ..models import Entry, Job, Puzzle, PuzzleInput, Submission, User, Worker
+from ..models import CATEGORIES, Entry, Job, Puzzle, PuzzleInput, Submission, User, Worker
 from ..names import Namer
 from ..scheduler import now, release_held
 from ..storage import Storage
-from ..upload import (Duplicate, Limits, UploadError, create_submission, new_workspace, same_tree_elsewhere,
-                      unpack_archive, write_folder)
+from ..treehash import IGNORED_DIRS
+from ..upload import (ARCHIVE_SUFFIXES, Duplicate, Limits, UploadError, create_submission, new_workspace,
+                      same_tree_elsewhere, unpack_archive, write_folder)
 from .auth import (COOKIE, LOGIN, LoginRequired, current_user, end_session, get_session, issue_key, require_admin,
                    start_session, user_for_key)
 
@@ -36,8 +37,8 @@ def fmt_ns(ns) -> str:
 templates.env.filters["ns"] = fmt_ns
 
 STEPS = [("claimed", "Picked up"), ("downloading", "Downloading"), ("fetch", "Fetching dependencies"),
-         ("prepare", "Building"), ("verification", "Checking output"), ("warmup", "Warm-up"),
-         ("measured", "Timed runs"), ("baseline", "Baseline"), ("uploading", "Uploading results")]
+         ("prepare", "Building"), ("verification", "Checking output"),
+         ("measured", "Warm-up and timed runs"), ("baseline", "Baseline"), ("uploading", "Uploading results")]
 STEP_NAMES = dict(STEPS)
 
 
@@ -61,6 +62,25 @@ def progress_steps(progress: str | None) -> list[tuple[str, str]]:
 
 templates.env.filters["progress"] = progress_label
 templates.env.globals["progress_steps"] = progress_steps
+# The submit page skips these in folder uploads before sending, as the server would.
+templates.env.globals["ignored_dirs"] = sorted(IGNORED_DIRS)
+templates.env.globals["categories"] = CATEGORIES
+templates.env.globals["metrics"] = boards.METRICS
+
+
+def fmt_kib(value) -> str:
+    """Peak memory in KiB as a short human string."""
+    if value is None:
+        return "–"
+    return f"{value / 1024:.2f} MiB" if value >= 1024 else f"{value:.0f} KiB"
+
+
+templates.env.filters["kib"] = fmt_kib
+
+
+def board_filter(language: str, category: str) -> boards.Filter:
+    """Filter from query parameters, ignoring values that can't match anything."""
+    return boards.Filter(language=language.strip()[:50], category=category if category in CATEGORIES else "")
 
 
 def can_view_source(user: User, entry: Entry) -> bool:
@@ -95,7 +115,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def render(request, template, user, status_code=200, standings_anonymous=False, **context):
         namer = Namer(user, settings.secret_key, standings_anonymous)
         return templates.TemplateResponse(request, template, {
-            "user": user, "name": namer, "auth_mode": settings.auth_mode, **context}, status_code=status_code)
+            "user": user, "name": namer, "auth_mode": settings.auth_mode,
+            "max_upload_mib": settings.max_upload_mib, "max_files": settings.max_files, **context},
+            status_code=status_code)
 
     def safe_next(value: str) -> str:
         return value if value.startswith("/") and not value.startswith("//") else "/"
@@ -141,23 +163,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True}
 
     @app.get("/")
-    def index(request: Request, user: User = Depends(current_user), session: Session = Depends(get_session)):
+    def index(request: Request, language: str = "", category: str = "", by: str = "time",
+              user: User = Depends(current_user), session: Session = Depends(get_session)):
+        only = board_filter(language, category)
+        by = by if by in boards.METRICS else "time"
         puzzles = puzzle_list(session)
         leaders = {}
         for puzzle in puzzles:
-            rows = boards.board(session, puzzle, settings.runs)
+            rows = boards.board(session, puzzle, settings.runs, only=only, metric=by)
             leaders[puzzle.id] = rows[0][1] if rows else None
         return render(request, "index.html", user, puzzles=puzzles, leaders=leaders,
-                      standings=boards.standings(session, settings.runs),
-                      standings_anonymous=any(p.anonymous for p in puzzles))
+                      standings=boards.standings(session, settings.runs, only, by),
+                      standings_anonymous=any(p.anonymous for p in puzzles),
+                      only=only, by=by, languages=boards.languages(session))
 
     @app.get("/puzzles/{puzzle_id}")
-    def puzzle_board(request: Request, puzzle_id: int, view: str = "pb",
-                     user: User = Depends(current_user), session: Session = Depends(get_session)):
+    def puzzle_board(request: Request, puzzle_id: int, view: str = "pb", language: str = "", category: str = "",
+                     by: str = "time", user: User = Depends(current_user), session: Session = Depends(get_session)):
         puzzle = get_puzzle(session, puzzle_id)
         view = "entries" if view == "entries" else "pb"
-        return render(request, "puzzle.html", user, puzzle=puzzle, view=view,
-                      rows=boards.board(session, puzzle, settings.runs, view))
+        only = board_filter(language, category)
+        by = by if by in boards.METRICS else "time"
+        return render(request, "puzzle.html", user, puzzle=puzzle, view=view, only=only, by=by,
+                      languages=boards.languages(session, puzzle),
+                      rows=boards.board(session, puzzle, settings.runs, view, only, by))
 
     @app.get("/submit")
     def submit_form(request: Request, puzzle: int | None = None, entry: str = "",
@@ -179,6 +208,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         entry_name = str(form.get("entry", "")).strip().lower()
         archive = form.get("archive")
         folder = [f for f in form.getlist("folder") if isinstance(f, UploadFile) and f.filename]
+        # A single archive picked as a file (rather than in the archive field) is unpacked all the same.
+        if not (isinstance(archive, UploadFile) and archive.filename) and len(folder) == 1 \
+                and "/" not in folder[0].filename and folder[0].filename.lower().endswith(ARCHIVE_SUFFIXES):
+            archive, folder = folder[0], []
         limits = Limits.from_settings(settings)
 
         def fail(message, status=400):
@@ -201,7 +234,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 elif folder:
                     write_folder([(f.filename, await f.read()) for f in folder], root, limits)
                 else:
-                    raise UploadError("attach an archive or choose a folder")
+                    raise UploadError("choose a folder, an archive or your project files")
                 submission = create_submission(session, storage, settings, user=user, puzzle=puzzle,
                                                entry_name=entry_name, project_root=root)
         except Duplicate as duplicate:
@@ -226,7 +259,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         visible = can_view_source(user, entry)
         files = storage.list_files(submission.tree_hash) if visible else []
         return render(request, "submission.html", user, submission=submission, entry=entry, result=result,
-                      score=boards.submission_score(submission, settings.runs), visible=visible, files=files,
+                      score=boards.submission_score(submission, settings.runs),
+                      memory=boards.submission_score(submission, settings.runs, "max_rss_kib"), visible=visible, files=files,
                       owner=entry.user_id == user.id, new=new, same=[s for s in same.split(",") if s],
                       can_delete=can_delete(user, entry), stale=boards.result_is_stale(submission),
                       job=max(submission.jobs, key=lambda j: j.id) if submission.jobs else None)

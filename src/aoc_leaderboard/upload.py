@@ -17,7 +17,8 @@ from sqlalchemy.orm import Session
 
 from . import commands
 from .config import Settings
-from .models import Entry, Job, Puzzle, PuzzleInput, Submission, User
+from . import codesize
+from .models import CATEGORIES, Entry, Job, Puzzle, PuzzleInput, Submission, User
 from .storage import Storage
 from .treehash import IGNORED_DIRS, tree_hash
 from .vendor import fetch_manifest
@@ -87,6 +88,10 @@ class _Writer:
         target.chmod(0o755 if executable else 0o644)
 
 
+TAR_SUFFIXES = (".tar.gz", ".tgz", ".tar", ".tar.xz", ".tar.zst", ".tar.bz2")
+ARCHIVE_SUFFIXES = (".zip", *TAR_SUFFIXES)
+
+
 def unpack_archive(archive: Path, filename: str, destination: Path, limits: Limits) -> None:
     writer = _Writer(destination, limits)
     lower = filename.lower()
@@ -101,7 +106,7 @@ def unpack_archive(archive: Path, filename: str, destination: Path, limits: Limi
                 if info.file_size > limits.max_bytes:
                     raise UploadError("project too large")
                 writer.add(info.filename, z.read(info), bool(mode & 0o111))
-    elif lower.endswith((".tar.gz", ".tgz", ".tar", ".tar.xz", ".tar.zst", ".tar.bz2")):
+    elif lower.endswith(TAR_SUFFIXES):
         try:
             with tarfile.open(archive, "r:*") as t:
                 for member in t:
@@ -205,6 +210,8 @@ class ProjectInfo:
     run: str
     language: str | None
     manifest: dict | None
+    category: str = "human"
+    source: list[str] | None = None
 
 
 def inspect_project(root: Path) -> ProjectInfo:
@@ -214,10 +221,17 @@ def inspect_project(root: Path) -> ProjectInfo:
             config = tomllib.loads((root / "submission.toml").read_text())
         except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
             raise UploadError(f"submission.toml: {error}") from error
-    unknown = set(config) - {"prepare", "run", "language", "apt", "oci", "files", "ignore"}
+    unknown = set(config) - {"prepare", "run", "language", "category", "source", "apt", "oci", "files", "ignore"}
     if unknown:
         raise UploadError(f"submission.toml: unknown key(s) {', '.join(sorted(unknown))}; "
-                          "allowed: prepare, run, language, apt, oci, files, ignore")
+                          "allowed: prepare, run, language, category, source, apt, oci, files, ignore")
+    try:
+        source = codesize.source_patterns(config)
+    except ValueError as error:
+        raise UploadError(f"submission.toml: {error}") from error
+    category = config.get("category", "human")
+    if category not in CATEGORIES:
+        raise UploadError("submission.toml: category must be one of " + ", ".join(f'"{c}"' for c in CATEGORIES))
     try:
         prepare = commands.validate("prepare", config.get("prepare", "prepare.sh"))
         run = commands.validate("run", config.get("run", "run"))
@@ -250,7 +264,7 @@ def inspect_project(root: Path) -> ProjectInfo:
     language = config.get("language")
     if language is not None and (not isinstance(language, str) or not LANGUAGE.match(language)):
         raise UploadError("submission.toml: language must be a short name")
-    return ProjectInfo(prepare, run, language or guess_language(root, manifest), manifest)
+    return ProjectInfo(prepare, run, language or guess_language(root, manifest), manifest, category, source)
 
 
 def guess_language(root: Path, manifest: dict | None) -> str | None:
@@ -295,11 +309,16 @@ def create_submission(
     if official is None:
         raise UploadError("this puzzle has no official input yet")
 
+    try:
+        size = codesize.measure(root, info.source, info.language)
+    except ValueError as error:
+        raise UploadError(f"submission.toml: {error}") from error
     storage.store_tree(root, digest)
     version = (session.scalar(select(func.max(Submission.version)).where(Submission.entry_id == entry.id)) or 0) + 1
     submission = Submission(
         entry=entry, version=version, tree_hash=digest, prepare_script=info.prepare,
-        run_path=info.run, language=info.language, manifest=info.manifest,
+        run_path=info.run, language=info.language, manifest=info.manifest, category=info.category,
+        code_files=size.files, code_lines=size.lines, code_tokens=size.tokens, code_bytes=size.bytes,
     )
     session.add(submission)
     session.add(Job(submission=submission, input=official, kind="official", state="held"))

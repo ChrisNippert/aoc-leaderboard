@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Score:
+    """Mean and spread of a per-run measurement. Named for time (ns), but memory scores (KiB)
+    use the same fields and the same tie rule."""
     mean_ns: float
     stdev_ns: float  # sample standard deviation (n - 1)
     n: int
@@ -44,7 +46,7 @@ class Standing:
     user: str
     problems: int
     mean_rank: float
-    mean_speed_ratio: float  # mean of fastest_mu / user_mu; 1.0 is best
+    mean_speed_ratio: float  # mean of best_mu / user_mu (fastest, or least memory); 1.0 is best
 
 
 def overall(boards: dict[object, dict[str, Score]]) -> list[Standing]:

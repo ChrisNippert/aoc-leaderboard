@@ -70,7 +70,7 @@ server, which can reach the cloud over SSH but not the other way around. See
 | `puzzles` | title (unique, e.g. "1-1"), subtitle, open_at |
 | `puzzle_inputs` | puzzle_id, kind (official / generality), input and expected paths and sha256 (private) |
 | `toolchains` | id, name, language, image_digest (rootfs sha256), notes |
-| `entries` | id, user_id, day, part, name (e.g. "simd-parser"), source_public (default false), created_at. Unique on (user, day, part, name) |
+| `entries` | id, user_id, day, part, name (e.g. "my-solution"), source_public (default false), created_at. Unique on (user, day, part, name) |
 | `submissions` | id, entry_id, version (1, 2, … per entry), tree_hash, source_blob, prepare_script, run_path, manifest_blob, created_at, status. Unique on (entry, tree_hash) |
 | `jobs` | id, submission_id, kind (official / generality / rerun), input_id, state (queued/running/done/failed), worker, claimed_at, finished_at, bench_args |
 | `results` | job_id, status, raw_report (JSON, stored verbatim), rootfs/kernel/vmm digests, guest resources, started_at, finished_at |
@@ -110,7 +110,7 @@ from samples so scoring rule changes don't need reruns.
    - The source is stored once as a content-addressed blob keyed by
      tree_hash. Identical trees share storage, even across users.
 3. The app enqueues an `official` job against the organizer's evaluation
-   input, with `--runs 10 --warmup 0` (from competition config).
+   input, with `--runs 10 --warmup 2` (from competition config). The warmups and timed runs share one VM, each run isolated by the guest harness.
 4. The runner runs `bench` in a fresh `--work-dir` on `/mnt/data`, captures
    stdout and stderr, and stores the report, or the stage failure message
    when no report was written.
@@ -163,7 +163,8 @@ official inputs. Admins trigger them, or they run for top entries.
 ## Pages
 
 - Leaderboard: per day and part, PB board and all-entries view, plus overall
-  standings. Filter by language.
+  standings. Filter by language and by category (human, AI assisted, AI, as
+  disclosed in `submission.toml`); ranks are recomputed among the shown rows.
 - Submission detail: status, μ, σ, per-run chart, rusage, host vs guest time,
   environment digests, build log, source (if visible).
 - Entry page: version history and progression chart.

@@ -37,7 +37,8 @@ FAKE_BENCH = textwrap.dedent("""\
     results.mkdir(parents=True)
     base = int((project / "speed").read_text()) if (project / "speed").exists() else 1000
     status = "wrong_output" if mode == "wrong" else "ok"
-    run = lambda i: {"status": "ok", "wall_time_ns": base + i, "rusage": {"user_time_ns": base, "max_rss_kib": 100},
+    rss = int((project / "memory").read_text()) if (project / "memory").exists() else 100
+    run = lambda i: {"status": "ok", "wall_time_ns": base + i, "rusage": {"user_time_ns": base, "max_rss_kib": rss + i % 2},
                      "host": {"wall_time_ns": base * 1000}}
     import hashlib
     digest = lambda path: hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
@@ -431,10 +432,11 @@ def test_live_progress(env):
     auth = {"X-Worker": "home", "Authorization": f"Bearer {TOKEN}"}
     job = api.post("/v1/claim", headers=auth).json()
     assert "Picked up" in client.get("/submissions/1", headers=as_user("alice")).text
-    api.post(f"/v1/jobs/{job['job_id']}/heartbeat", headers=auth, json={"progress": "measured 3/10"})
+    api.post(f"/v1/jobs/{job['job_id']}/heartbeat", headers=auth, json={"progress": "measured"})
     page = client.get("/submissions/1", headers=as_user("alice")).text
-    assert "Timed runs 3 of 10" in page and 'class="current">Timed runs' in page
-    assert "Timed runs 3 of 10" in client.get("/admin", headers=as_user("admin")).text
+    assert 'class="current">Warm-up and timed runs' in page
+    assert "Warm-up and timed runs" in client.get("/admin", headers=as_user("admin")).text
+    assert progress_label("measured 3/10") == "Warm-up and timed runs 3 of 10"
     assert progress_label("prepare") == "Building"
     assert [s for _, s in progress_steps("prepare")][:5] == ["done", "done", "done", "current", "todo"]
 
@@ -464,3 +466,104 @@ def test_missing_run_target_fails_the_build_clearly(env, tmp_path):
     result = subprocess.run(["bash", str(src / script), str(src), str(deps), str(out)], capture_output=True, text=True)
     assert result.returncode == 1
     assert "run target 'bin/main' does not exist" in result.stdout and "  main" in result.stdout
+
+
+def test_submit_page_filters_folders(env):
+    from aoc_leaderboard.treehash import IGNORED_DIRS
+
+    settings, rs, app, client, api = env
+    add_puzzle(client)
+    page = client.get("/submit", headers=as_user("alice")).text
+    # The browser drops the same built-in directories the server skips, before uploading.
+    assert "const IGNORED_DIRS = new Set(" in page
+    assert all(f'"{name}"' in page for name in IGNORED_DIRS)
+    assert 'id="folder-summary"' in page and 'id="dropzone"' in page
+    assert 'id="pick-files"' in page and 'webkitdirectory' in page
+
+
+def test_lone_archive_and_loose_files(env):
+    settings, rs, app, client, api = env
+    add_puzzle(client)
+    # An archive chosen with the generic file picker arrives in the folder field and is still unpacked.
+    r = client.post("/submit", headers=as_user("a"), data={"puzzle": "1", "entry": "tar"},
+                    files=[("folder", ("p.tar.gz", project()))], follow_redirects=False)
+    assert r.status_code == 303, r.text
+    # Loose files without any directory are a project too.
+    files = [("folder", ("prepare.sh", b"echo\n")), ("folder", ("run", b"#!/bin/sh\necho 1\n"))]
+    r = client.post("/submit", headers=as_user("a"), data={"puzzle": "1", "entry": "loose"}, files=files,
+                    follow_redirects=False)
+    assert r.status_code == 303, r.text
+    r = client.post("/submit", headers=as_user("a"), data={"puzzle": "1", "entry": "none"})
+    assert "choose a folder, an archive or your project files" in r.text
+
+
+def test_category_and_language_filters(env):
+    from aoc_leaderboard import boards
+    from aoc_leaderboard.models import Submission
+
+    settings, rs, app, client, api = env
+    add_puzzle(client)
+    bad = project(**{"submission.toml": 'category = "robot"\n'})
+    assert "category must be one of" in submit(client, "alice", "x", bad).text
+    submit(client, "alice", "x", project(**{"submission.toml": 'category = "ai"\nlanguage = "Rust"\n'}))
+    submit(client, "bob", "y", project())
+    with app.state.sessionmaker() as session:
+        categories = {s.entry.user.login: (s.category, s.language) for s in session.query(Submission)}
+        assert categories["alice"] == ("ai", "Rust") and categories["bob"][0] == "human"
+        alice = session.query(Submission).filter_by(category="ai").one()
+        assert boards.Filter(language="rust", category="ai").matches(alice)
+        assert not boards.Filter(category="human").matches(alice)
+        assert not boards.Filter(language="C++").matches(alice)
+    page = client.get("/puzzles/1?category=ai&language=Rust", headers=as_user("bob")).text
+    assert 'value="ai" selected' in page and "Ranks are among the shown submissions only" in page
+    assert client.get("/?category=nonsense", headers=as_user("bob")).status_code == 200
+
+
+def test_rank_by_memory(env):
+    from aoc_leaderboard import boards
+    from aoc_leaderboard.models import Puzzle
+
+    settings, rs, app, client, api = env
+    add_puzzle(client)
+    submit(client, "alice", "fast", project(speed="1000", memory="9000"))
+    submit(client, "bob", "lean", project(speed="5000", memory="2000"))
+    drain(rs, api)
+    with app.state.sessionmaker() as session:
+        puzzle = session.get(Puzzle, 1)
+        by_time = [row.submission.entry.user.login for _, row in boards.board(session, puzzle, settings.runs)]
+        by_memory = [row.submission.entry.user.login
+                     for _, row in boards.board(session, puzzle, settings.runs, metric="memory")]
+        assert by_time == ["alice", "bob"] and by_memory == ["bob", "alice"]
+        lean = boards.board(session, puzzle, settings.runs, metric="memory")[0][1]
+        assert 2000 <= lean.memory.mean_ns <= 2001
+        assert [s.user.login for s in boards.standings(session, settings.runs, metric="memory")][0] == "bob"
+    page = client.get("/puzzles/1?by=memory", headers=as_user("bob")).text
+    assert "Peak RAM" in page and "1.95 MiB" in page
+    assert "Memory ratio" in client.get("/?by=memory", headers=as_user("bob")).text
+    assert "Speed ratio" in client.get("/?by=bogus", headers=as_user("bob")).text
+
+
+def test_code_size(env):
+    from aoc_leaderboard import boards
+    from aoc_leaderboard.models import Puzzle, Submission
+
+    settings, rs, app, client, api = env
+    add_puzzle(client)
+    assert "matches no file" in submit(client, "alice", "x", project(**{"submission.toml": 'source = ["nope.c"]\n'})).text
+    big = "int main() {\n  int a = 1;\n  // note\n  return a + a + a;\n}\n"
+    small = "int main() { return 3; }\n"
+    # alice is faster but longer; only main.c counts for her thanks to source.
+    submit(client, "alice", "long", project(speed="1000", **{"main.c": big, "extra.c": big * 10,
+                                                             "submission.toml": 'source = ["main.c"]\n'}))
+    submit(client, "bob", "short", project(speed="9000", **{"main.c": small}))
+    drain(rs, api)
+    with app.state.sessionmaker() as session:
+        sizes = {s.entry.name: (s.code_files, s.code_lines, s.code_tokens) for s in session.query(Submission)}
+        assert sizes["long"] == (1, 4, 18) and sizes["short"] == (1, 1, 9)
+        puzzle = session.get(Puzzle, 1)
+        assert [r.submission.entry.name for _, r in boards.board(session, puzzle, settings.runs, metric="size")] \
+            == ["short", "long"]
+        assert [r.submission.entry.name for _, r in boards.board(session, puzzle, settings.runs)] == ["long", "short"]
+    page = client.get("/puzzles/1?by=size", headers=as_user("bob")).text
+    assert "Code ▲" in page and "9 tok · 1 lines" in page
+    assert "Size ratio" in client.get("/?by=size", headers=as_user("bob")).text

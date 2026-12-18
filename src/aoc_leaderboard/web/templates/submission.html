@@ -22,6 +22,8 @@
   {% elif result %}
     Status: <strong class="{{ 'ok' if result.status == 'ok' else 'bad' }}">{{ result.status }}</strong>
     {% if score %} · mean <strong>{{ score.mean_ns|ns }}</strong> · σ {{ score.stdev_ns|ns }} · n = {{ score.n }}{% endif %}
+    {% if memory %} · peak RAM <strong>{{ memory.mean_ns|kib }}</strong>{% endif %}
+    {% if submission.code_tokens is not none %}<div class="muted">Code size: {{ submission.code_tokens }} tokens · {{ submission.code_lines }} lines with code · {{ submission.code_bytes }} bytes in {{ submission.code_files }} file{{ "s" if submission.code_files != 1 }}</div>{% endif %}
     {% if result.error %}<div class="bad">{{ result.error }}</div>{% endif %}
     {% if stale %}<div class="bad">This result was measured against an older input for this puzzle, so it doesn't count on the board until it's rerun.</div>{% endif %}
     {% set v = (result.report or {}).get("verification") or {} %}
@@ -34,10 +36,34 @@
     {% if v.get("status") == "launch_error" %}
     <div class="bad">Couldn't start <code>{{ submission.run_path }}</code>: {{ v.get("error") }}. After the build, it must exist inside your project and be executable. Check that your build creates it at that path.</div>
     {% endif %}
+    {# The first failed run: the check run, else the first failed warm-up or timed run. #}
+    {% set report = result.report or {} %}
+    {% set runs = (report.get("warmup_runs") or []) + (report.get("measured_runs") or []) %}
+    {% set failed = v if v.get("status") not in (None, "ok") else (runs|rejectattr("status", "equalto", "ok")|first) %}
+    {% if failed %}
+    {% set where = "on the check run, before any timed runs" if failed is sameas v else "on a timed run, after the check run passed" %}
+    {% set limit = (report.get("limits") or {}).get("timeout_seconds") %}
+    {% set st = failed.get("status") %}
+    {% if st == "timeout" %}
+    <div class="bad">The program was still running after {{ limit or "the" }} seconds {{ where }}, so it was stopped. Check that <code>{{ submission.run_path }}</code> is the right program for this puzzle and finishes on its input.</div>
+    {% elif st == "wrong_output" %}
+    <div class="bad">The program printed a different answer from the expected one {{ where }}.</div>
+    {% elif st == "crashed" %}
+    <div class="bad">The program was killed by signal {{ failed.get("signal") }} {{ where }}{% if failed.get("signal") == 11 %} (a segmentation fault){% elif failed.get("signal") == 6 %} (an abort){% endif %}.</div>
+    {% elif st == "output_limit" %}
+    <div class="bad">The program printed more output than allowed {{ where }}.</div>
+    {% elif st == "background_process" %}
+    <div class="bad">The program left processes running after it exited {{ where }}. Wait for everything it starts before exiting.</div>
+    {% elif st == "exit_error" and failed is not sameas v %}
+    <div class="bad">The program exited with status {{ failed.get("exit_code") }} {{ where }}.</div>
+    {% elif st == "harness_error" %}
+    <div class="bad">The benchmark itself failed {{ where }}, not your program: {{ failed.get("error") }}. An admin can rerun it.</div>
+    {% endif %}
+    {% endif %}
   {% else %}
     No result yet.
   {% endif %}
-  <div class="muted">Language: {{ submission.language or "?" }} · build <code>{{ submission.prepare_script }}</code> · run <code>{{ submission.run_path }}</code> · tree {{ submission.tree_hash[:12] }}</div>
+  <div class="muted">Language: {{ submission.language or "?" }} · category: {{ categories.get(submission.category, submission.category) }} · build <code>{{ submission.prepare_script }}</code> · run <code>{{ submission.run_path }}</code> · tree {{ submission.tree_hash[:12] }}</div>
   <div style="margin-top:8px">
   {% if user.is_admin %}
   <form method="post" action="/admin/submissions/{{ submission.id }}/rerun" class="inline"><button>Rerun</button></form>

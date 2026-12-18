@@ -98,6 +98,10 @@ class Entry(Base):
     submissions: Mapped[list["Submission"]] = relationship(back_populates="entry", order_by="Submission.version")
 
 
+# How a submission was written, as its author discloses it in submission.toml.
+CATEGORIES = {"human": "Human", "ai-assisted": "AI assisted", "ai": "AI"}
+
+
 class Submission(Base):
     """One immutable version of an entry. Source is stored once per tree hash."""
 
@@ -110,6 +114,13 @@ class Submission(Base):
     prepare_script: Mapped[str] = mapped_column(String(200), default="prepare.sh")
     run_path: Mapped[str] = mapped_column(String(200), default="run")
     language: Mapped[str | None] = mapped_column(String(50))
+    # Self-disclosed in submission.toml: human, ai-assisted or ai (see CATEGORIES).
+    category: Mapped[str] = mapped_column(String(20), default="human")
+    # Code size (see codesize.py), measured at upload. None for versions not yet measured.
+    code_files: Mapped[int | None]
+    code_lines: Mapped[int | None]
+    code_tokens: Mapped[int | None]
+    code_bytes: Mapped[int | None]
     manifest: Mapped[dict | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     entry: Mapped[Entry] = relationship(back_populates="submissions")

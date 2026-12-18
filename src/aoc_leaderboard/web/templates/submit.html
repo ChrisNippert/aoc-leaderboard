@@ -6,7 +6,8 @@
 {% if not puzzles %}
 <p class="muted">No puzzles are open yet.</p>
 {% else %}
-<form method="post" action="/submit" enctype="multipart/form-data">
+<form method="post" action="/submit" enctype="multipart/form-data"
+      data-max-bytes="{{ max_upload_mib * 1048576 }}" data-max-files="{{ max_files }}">
   <label for="puzzle">Puzzle</label>
   <select id="puzzle" name="puzzle" required>
     {% for p in puzzles %}
@@ -15,25 +16,258 @@
   </select>
 
   <label for="entry">Entry name</label>
-  <input type="text" id="entry" name="entry" value="{{ entry }}" required pattern="[a-z0-9][a-z0-9._\-]{0,63}" placeholder="e.g. simd-parser">
+  <input type="text" id="entry" name="entry" value="{{ entry }}" required pattern="[a-z0-9][a-z0-9._\-]{0,63}" placeholder="e.g. my-solution">
   <div class="muted">Uploading to an existing entry name adds a new version.</div>
 
-  <label for="archive">Project archive (.tar.gz, .tgz, .tar or .zip)</label>
-  <input type="file" id="archive" name="archive" accept=".tar.gz,.tgz,.tar,.zip,.tar.xz">
-
-  <label for="folder">…or choose the project folder</label>
-  <input type="file" id="folder" name="folder" webkitdirectory multiple>
-  <div class="muted">Folder uploads don't keep executable bits. Your build script runs with Bash either way.</div>
+  <label>Project</label>
+  <div class="dropzone" id="dropzone">
+    <div><strong>Drop your project here</strong></div>
+    <div class="muted">a folder, an archive (.tar.gz, .tgz, .tar, .zip) or your source files</div>
+    <div class="drop-actions">
+      <label class="button secondary">Choose files or archive<input type="file" id="pick-files" name="folder" multiple class="hidden-input"></label>
+      <label class="button secondary">Choose folder<input type="file" id="pick-folder" name="folder" webkitdirectory multiple class="hidden-input"></label>
+    </div>
+    <div id="selection" hidden>
+      <span id="selection-kind" class="tag"></span> <span id="selection-name"></span>
+      <button type="button" class="link" id="selection-clear">clear</button>
+    </div>
+    <div id="folder-summary" class="muted"></div>
+  </div>
+  <div class="muted">Folders and loose files don't keep executable bits; your build script runs with Bash either way.
+    Files matching <code>ignore</code> in your <code>submission.toml</code>, and {% for d in ignored_dirs %}<code>{{ d }}/</code>{{ ", " if not loop.last }}{% endfor %}, are left out before uploading.</div>
 
   <p><button type="submit">Submit</button></p>
 </form>
+<script>
+// Leave ignored files out of folder uploads in the browser, so large build output never gets sent.
+// Mirrors upload._ignored: gitignore-style patterns from submission.toml, matched with fnmatch.
+const IGNORED_DIRS = new Set({{ ignored_dirs|tojson }});
+// --- matcher (kept in step with upload._ignored) ---
+function fnmatchRegex(pattern) {
+  let re = "", i = 0;
+  while (i < pattern.length) {
+    const c = pattern[i++];
+    if (c === "*") re += ".*";
+    else if (c === "?") re += ".";
+    else if (c === "[") {
+      let j = i;
+      if (pattern[j] === "!") j++;
+      if (pattern[j] === "]") j++;
+      while (j < pattern.length && pattern[j] !== "]") j++;
+      if (j >= pattern.length) { re += "\\["; continue; }
+      let body = pattern.slice(i, j).replace(/\\/g, "\\\\");
+      i = j + 1;
+      if (body[0] === "!") body = "^" + body.slice(1);
+      else if (body[0] === "^") body = "\\" + body;
+      re += "[" + body + "]";
+    } else re += c.replace(/[.+^${}()|\\\/]/g, "\\$&");
+  }
+  return new RegExp("^" + re + "$", "s");
+}
+function ignoredBy(relative, isDir, patterns) {
+  const name = relative.split("/").pop();
+  return patterns.some(p => {
+    if (p.endsWith("/") && !isDir) return false;
+    const pattern = p.replace(/^\/+|\/+$/g, "");
+    return fnmatchRegex(pattern).test(pattern.includes("/") ? relative : name);
+  });
+}
+// Is this file, or any directory above it, ignored? Paths are relative to the project root.
+function skipped(relative, patterns) {
+  const parts = relative.split("/");
+  for (let k = 1; k < parts.length; k++) {
+    if (IGNORED_DIRS.has(parts[k - 1]) || ignoredBy(parts.slice(0, k).join("/"), true, patterns)) return true;
+  }
+  return ignoredBy(relative, false, patterns);
+}
+function ignorePatterns(text) {
+  // Just the ignore array: a list of quoted strings, possibly over several lines.
+  const match = /^\s*ignore\s*=\s*\[([^\]]*)\]/m.exec(text);
+  if (!match) return [];
+  return [...match[1].matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g)].map(m => m[2] ?? JSON.parse('"' + m[1] + '"'));
+}
+// --- end matcher ---
+(() => {
+  const form = document.querySelector('form[action="/submit"]');
+  const zone = document.getElementById("dropzone");
+  if (!form || !zone) return;
+  const pickFiles = document.getElementById("pick-files"), pickFolder = document.getElementById("pick-folder");
+  const summary = document.getElementById("folder-summary"), selection = document.getElementById("selection");
+  const kindTag = document.getElementById("selection-kind"), nameText = document.getElementById("selection-name");
+  const maxBytes = Number(form.dataset.maxBytes), maxFiles = Number(form.dataset.maxFiles);
+  const ARCHIVE = /\.(zip|tar|tgz|tar\.(gz|xz|zst|bz2))$/i;
+  const size = n => n < 1024 ? n + " B" : n < 1 << 20 ? (n / 1024).toFixed(1) + " KiB" : (n / (1 << 20)).toFixed(1) + " MiB";
+  const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  // The current choice: what it is, and a promise of the form parts to send (null when it can't be sent).
+  let chosen = null;
+
+  function choose(items, isFolder) {
+    if (!items.length) return clear();
+    const kind = isFolder ? "folder" : items.length === 1 && ARCHIVE.test(items[0].path) ? "archive" : "files";
+    const top = items[0].path.split("/")[0];
+    kindTag.textContent = kind === "folder" ? "Folder" : kind === "archive" ? "Archive" : "Files";
+    nameText.textContent = kind === "files" ? items.map(i => i.path).slice(0, 4).join(", ") + (items.length > 4 ? ", …" : "")
+                                            : kind === "folder" ? top + "/" : items[0].path;
+    selection.hidden = false;
+    zone.classList.add("chosen");
+    chosen = { kind, parts: kind === "archive" ? checkArchive(items[0].file) : scanFiles(items, kind) };
+  }
+  function clear() {
+    chosen = null;
+    pickFiles.value = pickFolder.value = "";
+    selection.hidden = true;
+    zone.classList.remove("chosen");
+    report("");
+  }
+  function report(text, bad = false) {
+    summary.textContent = text;
+    summary.classList.toggle("bad", bad);
+  }
+  async function checkArchive(file) {
+    if (file.size > maxBytes) {
+      report(`Too big to upload: ${size(file.size)}; the limit is ${size(maxBytes)}. ` +
+             `Leave build output out of the archive, or drop the folder instead so ignored files are skipped.`, true);
+      return null;
+    }
+    report(`Ready to upload ${file.name} (${size(file.size)}). It is unpacked on the server, which skips ignored files.`);
+    return [["archive", file, file.name]];
+  }
+  async function scanFiles(items, kind) {
+    report(`Checking ${plural(items.length, "file")}…`);
+    // The server uses the innermost directory that holds everything as the project root.
+    let base = items[0].path.split("/").slice(0, -1);
+    for (const { path } of items) {
+      const dirs = path.split("/").slice(0, -1);
+      let n = 0;
+      while (n < base.length && n < dirs.length && base[n] === dirs[n]) n++;
+      base = base.slice(0, n);
+    }
+    const rel = item => item.path.split("/").slice(base.length).join("/");
+    const toml = items.find(i => rel(i) === "submission.toml");
+    let patterns = [];
+    if (toml) {
+      try { patterns = ignorePatterns(await toml.file.text()); } catch { patterns = []; }
+    }
+    const kept = [];
+    let skippedCount = 0, skippedBytes = 0, keptBytes = 0;
+    for (const item of items) {
+      if (skipped(rel(item), patterns)) { skippedCount++; skippedBytes += item.file.size; }
+      else { kept.push(item); keptBytes += item.file.size; }
+    }
+    const left = skippedCount ? `, leaving out ${plural(skippedCount, "ignored file")} (${size(skippedBytes)})` : "";
+    const where = toml ? (patterns.length ? "" : " Your submission.toml has no ignore list.")
+                       : " No submission.toml at the top" + (kind === "folder" ? " of the folder" : "") +
+                         ", so the defaults apply (prepare.sh and run).";
+    const archives = kind === "files" && items.length > 1 && items.some(i => ARCHIVE.test(i.path))
+      ? " Archives are only unpacked when uploaded on their own." : "";
+    if (!kept.length) {
+      report("Nothing left to upload: every file is ignored.", true);
+      return null;
+    }
+    if (keptBytes > maxBytes || kept.length > maxFiles) {
+      // Name the biggest files that would still go up, so it is clear what to add to ignore.
+      const biggest = [...kept].sort((a, b) => b.file.size - a.file.size).slice(0, 5)
+        .map(i => `${rel(i)} (${size(i.file.size)})`).join(", ");
+      report(`Too big to upload: ${plural(kept.length, "file")}, ${size(keptBytes)}${left}. ` +
+             `The limit is ${size(maxBytes)} and ${maxFiles} files.${where} Largest files still included: ${biggest}. ` +
+             `Add them (or their directories) to ignore in submission.toml and choose again.`, true);
+      return null;
+    }
+    report(`Ready to upload ${plural(kept.length, "file")} (${size(keptBytes)})${left}.${where}${archives}`);
+    return kept.map(i => ["folder", i.file, i.path]);
+  }
+
+  // Dropped folders are walked here; built-in ignored directories (node_modules, target, …) are not entered.
+  async function dropped(transfer) {
+    const entries = [...transfer.items].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+    if (!entries.length) return { items: [...transfer.files].map(file => ({ file, path: file.name })), isFolder: false };
+    const items = [];
+    let isFolder = false;
+    async function walk(entry) {
+      if (entry.isFile) {
+        const file = await new Promise((ok, fail) => entry.file(ok, fail));
+        items.push({ file, path: entry.fullPath.replace(/^\/+/, "") });
+      } else if (entry.isDirectory && !IGNORED_DIRS.has(entry.name)) {
+        isFolder = true;
+        const reader = entry.createReader();
+        for (let batch; (batch = await new Promise((ok, fail) => reader.readEntries(ok, fail))).length;) {
+          for (const child of batch) await walk(child);
+        }
+      }
+    }
+    for (const entry of entries) await walk(entry);
+    return { items, isFolder };
+  }
+
+  pickFiles.addEventListener("change", () => {
+    pickFolder.value = "";
+    choose([...pickFiles.files].map(file => ({ file, path: file.name })), false);
+  });
+  pickFolder.addEventListener("change", () => {
+    pickFiles.value = "";
+    choose([...pickFolder.files].map(file => ({ file, path: file.webkitRelativePath || file.name })), true);
+  });
+  document.getElementById("selection-clear").addEventListener("click", clear);
+  zone.addEventListener("click", event => {
+    if (!event.target.closest("label, button, #selection")) pickFiles.click();
+  });
+  for (const type of ["dragenter", "dragover"]) {
+    zone.addEventListener(type, event => { event.preventDefault(); zone.classList.add("dragging"); });
+  }
+  zone.addEventListener("dragleave", event => {
+    if (!zone.contains(event.relatedTarget)) zone.classList.remove("dragging");
+  });
+  zone.addEventListener("drop", async event => {
+    event.preventDefault();
+    zone.classList.remove("dragging");
+    pickFiles.value = pickFolder.value = "";
+    report("Reading…");
+    try {
+      const { items, isFolder } = await dropped(event.dataTransfer);
+      choose(items, isFolder);
+    } catch (error) {
+      report("Couldn't read what was dropped: " + error, true);
+    }
+  });
+
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (!chosen) {
+      report("Choose a folder, an archive or your project files first.", true);
+      zone.scrollIntoView({ block: "center" });
+      return;
+    }
+    // Wait for the scan if it is still running; never fall back to sending everything.
+    const parts = await chosen.parts;
+    if (!parts) return;
+    const data = new FormData(form);
+    data.delete("folder");
+    for (const [field, file, name] of parts) data.append(field, file, name);
+    const button = form.querySelector("button[type=submit]");
+    button.disabled = true;
+    button.textContent = "Uploading…";
+    try {
+      const response = await fetch(form.action, { method: "POST", body: data });
+      if (response.redirected) { location.href = response.url; return; }
+      const html = await response.text();
+      document.open(); document.write(html); document.close();
+    } catch (error) {
+      button.disabled = false;
+      button.textContent = "Submit";
+      report("Upload failed: " + error, true);
+    }
+  });
+})();
+</script>
 
 <div class="card">
   <strong>Project layout</strong>
   <ul>
     <li><code>prepare</code>: how to build, run with Bash as root in an offline VM from a writable copy of your project. Either a script in the project (default <code>prepare.sh</code>) or a command such as <code>make main</code>. Build in place; system packages it installs carry over into the timed runs.</li>
-    <li><code>run</code>: what to time (default <code>run</code>). A path such as <code>bin/main</code>, or a path with arguments such as <code>build/day2 4</code> or <code>./main 4</code>, is executed directly. Anything that needs a shell, such as <code>python3 sol.py</code>, runs through a tiny launcher from your project directory, which adds a little shell startup time to each timed run. It reads the puzzle input on stdin and prints one line.</li>
+    <li><code>run</code>: what to time (default <code>run</code>). A path such as <code>bin/main</code>, or a path with arguments such as <code>build/day2 4</code> or <code>./main 4</code>, is executed directly. Anything that needs a shell, such as <code>python3 sol.py</code>, runs through a shell from your project directory. It reads the puzzle input on stdin and prints one line.</li>
     <li>Optional <code>submission.toml</code>: <code>prepare = "make main"</code>, <code>run = "bin/main"</code>, <code>language = "C++"</code>, <code>apt = ["clang", "lld", "make"]</code>, <code>ignore = ["bin/"]</code>.</li>
+    <li><code>category</code> discloses how the code was written: <code>"human"</code> (the default), <code>"ai-assisted"</code> (you wrote it with AI help such as completions, chat or review) or <code>"ai"</code> (an AI wrote most of it). Boards can be filtered by category and by language.</li>
+    <li><code>source</code>: the files that make up your solution, for code-size ranking, e.g. <code>source = ["main_best.cpp"]</code> (paths or patterns such as <code>"src/*.rs"</code>). Without it, every source file in your language counts.</li>
     <li><code>apt</code> packages (and their dependencies) are downloaded and installed before your build script runs. Lockfile dependencies (Cargo.lock, package-lock.json, packages.lock.json, hashed requirements.txt) are fetched too, into the directory given as <code>$2</code>.</li>
     <li>Don't upload compiled binaries; everything is built from source on the worker.</li>
   </ul>

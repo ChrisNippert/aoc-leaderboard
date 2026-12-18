@@ -2,13 +2,16 @@
 {% block content %}
 <h2>Puzzles</h2>
 {% if puzzles %}
+{% include "_filters.html" %}
 <div class="scroll"><table>
-  <tr><th>Puzzle</th><th>Leader</th><th class="num">Mean</th><th></th></tr>
+  <tr><th>Puzzle</th><th>Leader{% if by == "memory" %} <span class="muted">(least memory)</span>{% elif by == "size" %} <span class="muted">(smallest code)</span>{% endif %}</th><th class="num">Time</th><th class="num">Peak RAM</th><th class="num">Code</th><th></th></tr>
   {% for p in puzzles %}{% set lead = leaders[p.id] %}
   <tr>
-    <td><a href="/puzzles/{{ p.id }}">{{ p.title }}</a>{% if p.subtitle %} <span class="muted">{{ p.subtitle }}</span>{% endif %}</td>
+    <td><a href="/puzzles/{{ p.id }}{{ '?by=' ~ by if by != 'time' else '' }}">{{ p.title }}</a>{% if p.subtitle %} <span class="muted">{{ p.subtitle }}</span>{% endif %}</td>
     <td>{% if lead %}{{ name(lead.submission.entry.user, p) }} <span class="muted">{{ lead.submission.entry.name }} v{{ lead.submission.version }}</span>{% else %}<span class="muted">no entries</span>{% endif %}</td>
     <td class="num">{% if lead %}{{ lead.score.mean_ns|ns }}{% endif %}</td>
+    <td class="num">{% if lead %}{{ lead.memory.mean_ns|kib if lead.memory else "–" }}{% endif %}</td>
+    <td class="num">{% if lead and lead.submission.code_tokens is not none %}{{ lead.submission.code_tokens }} tok{% endif %}</td>
     <td><a href="/submit?puzzle={{ p.id }}">submit</a></td>
   </tr>
   {% endfor %}
@@ -19,9 +22,11 @@
 
 {% if standings %}
 <h2>Overall standings</h2>
-<p class="muted">Over each user's personal bests. Speed ratio is the mean of fastest ÷ yours (1.0 = fastest everywhere). Problems a user hasn't solved are skipped.</p>
+{% set ratio = {"memory": "Memory ratio", "size": "Size ratio"}.get(by, "Speed ratio") %}
+<p class="muted">Over each user's personal bests{% if by == "memory" %} by peak memory{% elif by == "size" %} by code size{% endif %}. {{ ratio }} is the mean of
+  {{ {"memory": "least memory", "size": "smallest code"}.get(by, "fastest") }} ÷ yours (1.0 = best everywhere). Problems a user hasn't solved are skipped.</p>
 <div class="scroll"><table>
-  <tr><th class="num">#</th><th>User</th><th class="num">Problems</th><th class="num">Mean rank</th><th class="num">Speed ratio</th></tr>
+  <tr><th class="num">#</th><th>User</th><th class="num">Problems</th><th class="num">Mean rank</th><th class="num">{{ ratio }}</th></tr>
   {% for s in standings %}
   <tr><td class="num">{{ loop.index }}</td><td>{{ name(s.user) }}</td><td class="num">{{ s.problems }}</td>
       <td class="num">{{ "%.2f"|format(s.mean_rank) }}</td><td class="num">{{ "%.3f"|format(s.mean_speed_ratio) }}</td></tr>
