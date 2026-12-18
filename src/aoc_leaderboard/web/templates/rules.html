@@ -26,11 +26,12 @@ built and measured on the same machine in the same environment.</p>
 
 <h4 id="correctness">Correctness</h4>
 <ol>
-  <li>A submission must print the correct answer for the evaluation input on every run. Any wrong answer
-    disqualifies the submission.</li>
+  <li>A puzzle can have several inputs, for example a small and a large one. Each puzzle's page lists them with their
+    sizes. A submission must print the correct answer for every input on every run. Any wrong answer disqualifies
+    the submission.</li>
   <li>Solutions must be general. They must work on any official input for that puzzle, not just yours. Hardcoding
     answers or input-specific constants is not allowed.</li>
-  <li>Organizers may run a submission on other official inputs to check that it's general.</li>
+  <li>Organizers may add check-only inputs to make sure solutions are general. These must pass too, but aren't timed.</li>
 </ol>
 
 <h4 id="fair-play">Fair play</h4>
@@ -96,6 +97,7 @@ source   = ["main.cpp"]               # files counted for code size</code></pre>
   <li>Upload: {{ max_upload_mib }} MiB and {{ max_files }} files, after ignored files are left out.</li>
   <li>Build: 300 seconds. Each dependency download: 300 seconds.</li>
   <li>Each run: 60 seconds. Hitting the limit is a disqualification.</li>
+  <li>A puzzle can set its own build and run time limits and number of runs. Its page shows the ones that apply.</li>
   <li>Output: 1 MB on stdout.</li>
 </ul>
 
@@ -120,9 +122,11 @@ is ignored during timing. If the correctness check fails, the end of your stderr
 <p>Your program runs as an unprivileged user.</p>
 
 <h4 id="timing">Timing</h4>
-<p>First, one untimed run in a fresh VM checks your output. If it's wrong, nothing is timed. Then, in another fresh
+<p>Each timed input of a puzzle is checked and timed separately, as follows. First, one untimed run in a fresh VM
+checks your output. If it's wrong, nothing is timed. Then, in another fresh
 VM, your program <var>P</var> runs {% if warmup %}{{ warmup }} time{{ "s" if warmup != 1 }} as warmup and then
-{% endif %}<var>n</var>&nbsp;=&nbsp;{{ runs }} times on the evaluation input <var>x</var>. Every run is checked against the
+{% endif %}<var>n</var>&nbsp;=&nbsp;{{ runs }} times on the input <var>x</var> (these are the defaults; a puzzle
+may set other counts). Every run is checked against the
 answer. Let <var>T</var>(<var>P<sub>i</sub></var>(<var>x</var>)) be the wall time of run <var>i</var> as measured
 by the harness. VM startup is excluded. Your time is the mean:</p>
 <p class="formula">
@@ -133,10 +137,14 @@ by the harness. VM startup is excluded. Your time is the mean:</p>
 <p>with <var>σ</var> the sample standard deviation of the <var>n</var> runs.</p>
 <ul>
   <li>Lower <var>μ</var> ranks higher.</li>
+  <li>With several timed inputs, the board ranks by the geometric mean over the inputs of
+    <var>μ</var>&nbsp;÷&nbsp;<var>μ</var><sub>best</sub>, the best time shown on that input: ×1.000 means best on
+    every input, and being twice the best counts the same on a small input as on a large one. Each input also has
+    its own tab, ranked by its time alone.</li>
   <li>Two submissions tie when |<var>μ<sub>A</sub></var> − <var>μ<sub>B</sub></var>| ≤
     (<var>σ<sub>A</sub></var> + <var>σ<sub>B</sub></var>) / 2. An entry that ties with the one ranked above it
     shares its rank.</li>
-  <li>Only results measured against the current evaluation input count. If organizers correct an input, affected
+  <li>Only results measured against the current inputs count. If organizers correct an input, affected
     submissions are rerun.</li>
 </ul>
 

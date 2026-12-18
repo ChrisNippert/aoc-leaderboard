@@ -1,0 +1,7 @@
+{# Per-puzzle limit fields. Expects `puzzle` (or none for a new puzzle) and `defaults`. #}
+  <div class="limits">
+    <label>Timed runs per input <input type="number" name="runs" min="1" max="100" value="{{ puzzle and puzzle.runs or '' }}" placeholder="{{ defaults.runs }}"></label>
+    <label>Warm-up runs <input type="number" name="warmup" min="0" max="50" value="{{ puzzle.warmup if puzzle and puzzle.warmup is not none else '' }}" placeholder="{{ defaults.warmup }}"></label>
+    <label>Time limit per run (s) <input type="number" name="timeout_seconds" min="1" max="3600" step="any" value="{{ puzzle.timeout_seconds if puzzle and puzzle.timeout_seconds is not none else '' }}" placeholder="worker default (60)"></label>
+    <label>Build time limit (s) <input type="number" name="build_timeout_seconds" min="10" max="7200" value="{{ puzzle and puzzle.build_timeout_seconds or '' }}" placeholder="worker default (300)"></label>
+  </div>

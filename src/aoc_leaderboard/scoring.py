@@ -1,5 +1,6 @@
 """Pure scoring functions over measured samples. Nothing here touches the database."""
 
+import math
 import statistics
 from dataclasses import dataclass
 
@@ -18,6 +19,21 @@ def score(times_ns: list[int]) -> Score:
         raise ValueError("no measured samples")
     stdev = statistics.stdev(times_ns) if len(times_ns) > 1 else 0.0
     return Score(statistics.fmean(times_ns), stdev, len(times_ns))
+
+
+def geometric_ratio(scores: list[Score], bests: list[float]) -> Score:
+    """Combine one score per input into the geometric mean of score / best-on-that-input.
+
+    Scale-free: being twice the best counts the same on a small input as on a large one, and 1.0
+    means best on every input. The spread comes from each input's relative σ, so the tie rule
+    still applies: σ(ln r) ≈ σ/μ per input, averaged over k inputs.
+    """
+    if not scores or len(scores) != len(bests):
+        raise ValueError("need one best per score")
+    k = len(scores)
+    ratio = math.exp(statistics.fmean(math.log(s.mean_ns / b) for s, b in zip(scores, bests)))
+    spread = math.sqrt(sum((s.stdev_ns / s.mean_ns) ** 2 for s in scores)) / k
+    return Score(ratio, ratio * spread, min(s.n for s in scores))
 
 
 def tied(a: Score, b: Score) -> bool:

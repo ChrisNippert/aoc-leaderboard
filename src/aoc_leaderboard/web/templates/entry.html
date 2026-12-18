@@ -19,15 +19,15 @@
 {% endif %}
 
 <h3>Versions</h3>
+{% set multi = entry.puzzle.timed_inputs|length > 1 %}
 <div class="scroll"><table>
-  <tr><th>Version</th><th>Status</th><th class="num">Mean</th><th class="num">σ</th><th></th><th>Date</th></tr>
-  {% for submission, score, improved in history|reverse %}
-  {% set result = submission.jobs|selectattr("result")|map(attribute="result")|list|last %}
+  <tr><th>Version</th><th>Status</th><th class="num">{{ "Score" if multi else "Mean" }}</th><th class="num">σ</th><th></th><th>Date</th></tr>
+  {% for submission, score, improved, status in history|reverse %}
   <tr>
     <td><a href="/submissions/{{ submission.id }}">v{{ submission.version }}</a></td>
-    <td>{% if result %}<span class="{{ 'ok' if result.status == 'ok' else 'bad' }}">{{ result.status }}</span>{% else %}<span class="muted">pending</span>{% endif %}</td>
-    <td class="num">{{ score.mean_ns|ns if score else "–" }}</td>
-    <td class="num">{{ score.stdev_ns|ns if score else "–" }}</td>
+    <td><span class="{{ 'ok' if status == 'ok' else 'muted' if status in ('pending', 'stale') else 'bad' }}">{{ status }}</span></td>
+    <td class="num">{{ fmt_score(score, "time", multi) }}</td>
+    <td class="num">{% if score %}{{ "%.3f"|format(score.stdev_ns) if multi else score.stdev_ns|ns }}{% else %}–{% endif %}</td>
     <td>{% if improved %}<span class="ok">PB</span>{% endif %}</td>
     <td class="muted">{{ submission.created_at.strftime("%Y-%m-%d %H:%M") }}</td>
   </tr>

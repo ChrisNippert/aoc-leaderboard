@@ -18,7 +18,8 @@ from sqlalchemy.orm import Session
 from . import commands
 from .config import Settings
 from . import codesize
-from .models import CATEGORIES, Entry, Job, Puzzle, PuzzleInput, Submission, User
+from .models import CATEGORIES, Entry, Puzzle, Submission, User
+from .scheduler import queue_jobs
 from .storage import Storage
 from .treehash import IGNORED_DIRS, tree_hash
 from .vendor import fetch_manifest
@@ -304,10 +305,8 @@ def create_submission(
         session.add(entry)
         session.flush()
 
-    official = session.scalar(select(PuzzleInput).where(
-        PuzzleInput.puzzle_id == puzzle.id, PuzzleInput.kind == "official"))
-    if official is None:
-        raise UploadError("this puzzle has no official input yet")
+    if not puzzle.timed_inputs:
+        raise UploadError("this puzzle has no timed input yet")
 
     try:
         size = codesize.measure(root, info.source, info.language)
@@ -321,7 +320,7 @@ def create_submission(
         code_files=size.files, code_lines=size.lines, code_tokens=size.tokens, code_bytes=size.bytes,
     )
     session.add(submission)
-    session.add(Job(submission=submission, input=official, kind="official", state="held"))
+    queue_jobs(session, submission, puzzle.inputs, "official")
     session.commit()
     return submission
 

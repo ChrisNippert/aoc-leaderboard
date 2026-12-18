@@ -4,34 +4,18 @@
 <h2>Admin</h2>
 
 <div class="section-head"><h3>Puzzles</h3>
-  <button type="button" onclick="document.getElementById('new-puzzle').showModal()">New puzzle</button></div>
+  <a class="button" href="/admin/puzzles/new">New puzzle</a></div>
 <div class="scroll"><table>
   <tr><th>Title</th><th>Subtitle</th><th>Inputs</th><th>Names</th></tr>
   {% for p in puzzles %}
   <tr><td><a href="/admin/puzzles/{{ p.id }}">{{ p.title }}</a> <a class="muted" href="/puzzles/{{ p.id }}">board</a></td><td>{{ p.subtitle or "" }}</td>
-      <td>{% for i in p.inputs %}{{ i.kind }} #{{ i.id }}{% if not loop.last %}, {% endif %}{% else %}<span class="bad">none</span>{% endfor %}</td>
+      <td>{% for i in p.inputs %}{{ i.label }}{% if not i.timed %} <span class="muted">(check)</span>{% endif %}{% if not loop.last %}, {% endif %}{% else %}<span class="bad">none</span>{% endfor %}</td>
       <td><form method="post" action="/admin/puzzles/{{ p.id }}/anonymous" class="inline">
         {{ "anonymous" if p.anonymous else "shown" }}
         <input type="hidden" name="anonymous" value="{{ '0' if p.anonymous else '1' }}">
         <button class="link">{{ "show names" if p.anonymous else "make anonymous" }}</button></form></td></tr>
   {% endfor %}
 </table></div>
-
-<dialog id="new-puzzle">
-<form method="post" action="/admin/puzzles" enctype="multipart/form-data">
-  <h3>New puzzle</h3>
-  <label>Title <input type="text" name="title" maxlength="100" placeholder="e.g. 1-1" required></label>
-  <label>Subtitle (optional) <input type="text" name="subtitle" maxlength="200"></label>
-  <label>Description (optional) <textarea name="description" rows="4"></textarea></label>
-  <div class="muted">Use [link text](https://example.com) to add a link.</div>
-  <label>Input file <input type="file" name="input"></label>
-  <label>Expected answer: file <input type="file" name="expected"> or text <input type="text" name="expected_text"></label>
-  <label><input type="checkbox" name="anonymous" value="1"> Anonymous board</label>
-  <p class="muted">Inputs and answers are stored privately and never shown to users. To change an existing puzzle, click its title above.</p>
-  <div class="dialog-actions"><button type="button" class="button secondary" onclick="this.closest('dialog').close()">Cancel</button><button>Create</button></div>
-</form>
-</dialog>
-
 <div class="section-head"><h3>Users</h3>
   <button type="button" onclick="document.getElementById('invite').showModal()">Invite</button></div>
 {% if new_key %}{% set member, key = new_key %}
@@ -91,10 +75,10 @@
 <h3>Queue</h3>
 {% if jobs %}
 <div class="scroll"><table>
-  <tr><th>Job</th><th>State</th><th>Step</th><th>User</th><th>Submission</th><th>Kind</th><th>Created</th></tr>
+  <tr><th>Job</th><th>State</th><th>Input</th><th>Step</th><th>User</th><th>Submission</th><th>Kind</th><th>Created</th></tr>
   {% for j in jobs %}
   <tr><td>#{{ j.id }}</td><td>{{ j.state }}{% if j.worker %} ({{ j.worker }}){% endif %}</td>
-      <td>{{ j.progress|progress }}</td><td>{{ j.submission.entry.user.login }}</td>
+      <td>{{ j.input.label }}</td><td>{{ j.progress|progress }}</td><td>{{ j.submission.entry.user.login }}</td>
       <td><a href="/submissions/{{ j.submission.id }}">{{ j.submission.entry.name }} v{{ j.submission.version }}</a></td>
       <td>{{ j.kind }}</td><td class="muted">{{ j.created_at.strftime("%H:%M:%S") }}</td></tr>
   {% endfor %}

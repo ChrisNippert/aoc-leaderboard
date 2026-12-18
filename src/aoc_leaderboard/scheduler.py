@@ -97,6 +97,14 @@ def expire_leases(session: Session) -> list[int]:
     return [job.id for job in expired]
 
 
+def queue_jobs(session: Session, submission, inputs, kind: str, state: str = "held") -> list[Job]:
+    """One job per input. Check-only inputs get kind "generality" whatever `kind` says."""
+    jobs = [Job(submission=submission, input=puzzle_input, state=state,
+                kind=kind if puzzle_input.timed else "generality") for puzzle_input in inputs]
+    session.add_all(jobs)
+    return jobs
+
+
 def release_held(session: Session, max_queued_per_user: int) -> None:
     """Promote held jobs to queued while a user is under their cap."""
     held = session.execute(

@@ -1,18 +1,32 @@
 <div class="card">
   {% if busy %}
     {% if job.state == "running" %}
-    Job #{{ job.id }} on <strong>{{ job.worker }}</strong>: <strong>{{ job.progress|progress or "running" }}</strong>
+    Job #{{ job.id }}{% if outcomes|length > 1 %} (input <strong>{{ job.input.label }}</strong>){% endif %} on <strong>{{ job.worker }}</strong>: <strong>{{ job.progress|progress or "running" }}</strong>{% if jobs_left > 1 %} <span class="muted">· {{ jobs_left - 1 }} more input{{ "s" if jobs_left > 2 }} to go</span>{% endif %}
     <ol class="steps">
       {% for label, state in progress_steps(job.progress) %}<li class="{{ state }}">{{ label }}</li>{% endfor %}
     </ol>
     {% else %}
-    Job #{{ job.id }} is <strong>{{ job.state }}</strong>{% if job.state == "held" %} (you have other jobs waiting){% endif %}.
+    Job #{{ job.id }}{% if outcomes|length > 1 %} (input <strong>{{ job.input.label }}</strong>){% endif %} is <strong>{{ job.state }}</strong>{% if job.state == "held" %} (you have other jobs waiting){% endif %}{% if jobs_left > 1 %} · {{ jobs_left }} inputs to go{% endif %}.
     {% endif %}
     <div class="muted">Updates appear automatically.</div>
   {% elif result %}
-    Status: <strong class="{{ 'ok' if result.status == 'ok' else 'bad' }}">{{ result.status }}</strong>
+    Status: <strong class="{{ 'ok' if status == 'ok' else 'muted' if status in ('pending', 'stale') else 'bad' }}">{{ status }}</strong>
     {% if score %} · mean <strong>{{ score.mean_ns|ns }}</strong> · σ {{ score.stdev_ns|ns }} · n = {{ score.n }}{% endif %}
     {% if memory %} · peak RAM <strong>{{ memory.mean_ns|kib }}</strong>{% endif %}
+    {% if overall and overall.multi %} · overall <strong>{{ fmt_score(overall.score, "time", true) }}</strong> of the best time
+      {%- if overall.memory %}, {{ fmt_score(overall.memory, "memory", true) }} of the least memory{% endif %}
+      <span class="muted">(geometric mean over the timed inputs)</span>{% endif %}
+    {% if outcomes|length > 1 %}
+    <div class="scroll"><table>
+      <tr><th>Input</th><th>Status</th><th class="num">Mean</th><th class="num">σ</th><th class="num">Peak RAM</th></tr>
+      {% for o in outcomes %}
+      <tr><td>{{ o.input.label }}{% if not o.input.timed %} <span class="muted">(check only)</span>{% endif %}</td>
+        <td class="{{ 'ok' if o.status == 'ok' else 'muted' if o.status in ('pending', 'stale') else 'bad' }}">{{ o.status }}</td>
+        <td class="num">{{ o.time.mean_ns|ns if o.time else "–" }}</td><td class="num">{{ o.time.stdev_ns|ns if o.time else "–" }}</td>
+        <td class="num">{{ o.memory.mean_ns|kib if o.memory else "–" }}</td></tr>
+      {% endfor %}
+    </table></div>
+    {% endif %}
     {% if submission.code_tokens is not none %}<div class="muted">Code size: {{ submission.code_tokens }} tokens · {{ submission.code_lines }} lines with code · {{ submission.code_bytes }} bytes in {{ submission.code_files }} file{{ "s" if submission.code_files != 1 }}</div>{% endif %}
     {% if result.error %}<div class="bad">{{ result.error }}</div>{% endif %}
     {% if stale %}<div class="bad">This result was measured against an older input for this puzzle, so it doesn't count on the board until it's rerun.</div>{% endif %}
@@ -33,7 +47,8 @@
     {% set runs = (report.get("warmup_runs") or []) + (report.get("measured_runs") or []) %}
     {% set failed = v if v.get("status") not in (None, "ok") else (runs|rejectattr("status", "equalto", "ok")|first) %}
     {% if failed %}
-    {% set where = "on the check run, before any timed runs" if failed is sameas v else "on a timed run, after the check run passed" %}
+    {% set on = " on input " ~ result.job.input.label if outcomes|length > 1 else "" %}
+    {% set where = ("on the check run" ~ on ~ ", before any timed runs") if failed is sameas v else ("on a timed run" ~ on ~ ", after the check run passed") %}
     {% set limit = (report.get("limits") or {}).get("timeout_seconds") %}
     {% set st = failed.get("status") %}
     {% if st == "timeout" %}
@@ -71,20 +86,21 @@
   </div>
 </div>
 
-{% if result and result.samples %}
+{% set measured = outcomes|selectattr("result")|list %}
+{% if measured|map(attribute="result")|map(attribute="samples")|select|list %}
 <h3>Runs</h3>
 <div class="scroll"><table>
-  <tr><th>Phase</th><th class="num">#</th><th>Status</th><th class="num">Wall</th><th class="num">User</th><th class="num">Sys</th><th class="num">Max RSS</th><th class="num">Host wall</th></tr>
-  {% for s in result.samples %}
+  <tr>{% if outcomes|length > 1 %}<th>Input</th>{% endif %}<th>Phase</th><th class="num">#</th><th>Status</th><th class="num">Wall</th><th class="num">User</th><th class="num">Sys</th><th class="num">Max RSS</th><th class="num">Host wall</th></tr>
+  {% for o in measured %}{% for s in o.result.samples %}
   <tr>
-    <td>{{ s.phase }}</td><td class="num">{{ s.idx + 1 }}</td>
+    {% if outcomes|length > 1 %}<td>{{ o.input.label }}</td>{% endif %}<td>{{ s.phase }}</td><td class="num">{{ s.idx + 1 }}</td>
     <td class="{{ 'ok' if s.status == 'ok' else 'bad' }}">{{ s.status }}</td>
     <td class="num">{{ s.wall_time_ns|ns }}</td><td class="num">{{ s.user_time_ns|ns }}</td>
     <td class="num">{{ s.system_time_ns|ns }}</td>
     <td class="num">{% if s.max_rss_kib %}{{ s.max_rss_kib }} KiB{% else %}–{% endif %}</td>
     <td class="num">{{ s.host_wall_time_ns|ns }}</td>
   </tr>
-  {% endfor %}
+  {% endfor %}{% endfor %}
 </table></div>
 {% endif %}
 

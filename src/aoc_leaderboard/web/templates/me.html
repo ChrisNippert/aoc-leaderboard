@@ -10,7 +10,7 @@
     <td><a href="/puzzles/{{ e.puzzle.id }}">{{ e.puzzle.title }}</a></td>
     <td><a href="/entries/{{ e.id }}">{{ e.name }}</a></td>
     <td class="num">{{ e.submissions|length }}</td>
-    <td class="num">{{ best[e.id].mean_ns|ns if best[e.id] else "–" }}</td>
+    <td class="num">{{ fmt_score(best[e.id], "time", e.puzzle.timed_inputs|length > 1) }}</td>
     <td>{{ "public" if e.source_public else "private" }}</td>
   </tr>
   {% endfor %}

@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}New puzzle{% endblock %}
+{% block content %}
+<p><a href="/admin">← Admin</a></p>
+<h2>New puzzle</h2>
+<form method="post" action="/admin/puzzles" enctype="multipart/form-data">
+  <div class="card">
+    <strong>Details</strong>
+    <label>Title <input type="text" name="title" maxlength="100" placeholder="e.g. 1-1" required autofocus></label>
+    <label>Subtitle (optional) <input type="text" name="subtitle" maxlength="200"></label>
+    <label>Description (optional) <textarea name="description" rows="4"></textarea></label>
+    <div class="muted">Use [link text](https://example.com) to add a link.</div>
+    <label><input type="checkbox" name="anonymous" value="1"> Anonymous board (hide participants' names)</label>
+  </div>
+  <div class="card">
+    <strong>Limits</strong> <span class="muted">(blank uses the default)</span>
+    {% set puzzle = none %}{% include "_limits_fields.html" %}
+  </div>
+  <div class="card">
+    <strong>First input</strong> <span class="muted">(optional now; nobody can submit until there is one)</span>
+    <label>Name (optional) <input type="text" name="input_name" maxlength="40" placeholder="e.g. small"></label>
+    <label>Input file <input type="file" name="input"></label>
+    <label>Expected answer: file <input type="file" name="expected"> or text <input type="text" name="expected_text"></label>
+    <p class="muted">Inputs and answers are stored privately and never shown to users. You can add more inputs, timed
+      or check-only, on the puzzle's page after creating it.</p>
+  </div>
+  <p><button>Create puzzle</button></p>
+</form>
+{% endblock %}

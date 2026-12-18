@@ -7,6 +7,7 @@ Run with: AOC_RUNNER_CONFIG=runner.toml uv run python -m aoc_leaderboard.runner
 """
 
 import argparse
+import functools
 import hashlib
 import json
 import logging
@@ -141,6 +142,17 @@ def add_prepare_wrapper(project: Path, prepare: str, run: str = "run") -> tuple[
     return WRAPPER, commands.run_target(run)
 
 
+@functools.cache
+def bench_accepts(bench: str, flag: str) -> bool:
+    """Whether the installed bench takes a flag. Older workers lack --prepare-timeout; they keep
+    their built-in build limit rather than failing every job."""
+    try:
+        result = subprocess.run([*shlex.split(bench), "--help"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return flag in result.stdout
+
+
 def bench_command(settings: RunnerSettings, job: dict, workdir: Path, project: Path,
                   input_path: Path, expected_path: Path, manifest: Path | None) -> list[str]:
     command = [
@@ -156,6 +168,10 @@ def bench_command(settings: RunnerSettings, job: dict, workdir: Path, project: P
     ]
     for argument in (job.get("run_override") or (job["run"], []))[1]:
         command += ["--run-arg", argument]
+    if job.get("timeout"):
+        command += ["--timeout", str(float(job["timeout"]))]
+    if job.get("prepare_timeout") and bench_accepts(settings.bench_command, "--prepare-timeout"):
+        command += ["--prepare-timeout", str(int(job["prepare_timeout"]))]
     if manifest is not None:
         command += ["--fetch", str(manifest)]
     if settings.bench_local:

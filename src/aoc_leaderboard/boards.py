@@ -1,12 +1,12 @@
 """Leaderboard queries: derive scores from stored samples. Nothing here is persisted."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, object_session, selectinload
 
 from .models import Entry, Job, Puzzle, PuzzleInput, Result, Submission
-from .scoring import Score, overall, rank, score
+from .scoring import Score, geometric_ratio, overall, rank, score
 
 
 # What a board ranks by: wall time (ns) and peak resident memory (KiB) from the measured runs, or
@@ -15,11 +15,105 @@ METRICS = {"time": "time", "memory": "peak memory", "size": "code size"}
 
 
 @dataclass
+class Outcome:
+    """A submission's newest result on one input of its puzzle."""
+    input: PuzzleInput
+    result: Result | None
+    current: bool  # measured against the input's current file and answer
+    time: Score | None = None  # wall time, ns (timed inputs that passed)
+    memory: Score | None = None  # peak resident memory, KiB
+
+    @property
+    def status(self) -> str:
+        if self.result is None:
+            return "pending"
+        if not self.current:
+            return "stale"
+        if self.result.status == "ok" and self.input.timed and self.time is None:
+            return "incomplete"  # passed, but not with the puzzle's number of timed runs
+        return self.result.status
+
+
+def puzzle_runs(puzzle: Puzzle, default: int) -> int:
+    return puzzle.runs or default
+
+
+def newest_result(submission: Submission, puzzle_input: PuzzleInput) -> Result | None:
+    done = [j for j in submission.jobs if j.input_id == puzzle_input.id and j.result is not None]
+    return max(done, key=lambda j: j.id).result if done else None
+
+
+def measured_current_input(result: Result, puzzle_input: PuzzleInput) -> bool:
+    """True if the result was measured against the input's current file and answer."""
+    report = result.report or {}
+    return report.get("input_sha256") == puzzle_input.input_sha256 \
+        and report.get("expected_sha256") == puzzle_input.expected_sha256
+
+
+def _sample_score(result: Result, runs: int, field: str) -> Score | None:
+    values = [getattr(s, field) for s in result.samples if s.phase == "measured" and s.status == "ok"]
+    if len(values) != runs or any(v is None for v in values):
+        return None
+    return score(values)
+
+
+def outcomes(submission: Submission, runs: int) -> list[Outcome]:
+    """One outcome per input of the submission's puzzle, in the puzzle's input order."""
+    puzzle = submission.entry.puzzle
+    expected_runs = puzzle_runs(puzzle, runs)
+    found = []
+    for puzzle_input in puzzle.inputs:
+        result = newest_result(submission, puzzle_input)
+        current = result is not None and measured_current_input(result, puzzle_input)
+        outcome = Outcome(puzzle_input, result, current)
+        if current and result.status == "ok" and puzzle_input.timed:
+            outcome.time = _sample_score(result, expected_runs, "wall_time_ns")
+            outcome.memory = _sample_score(result, expected_runs, "max_rss_kib")
+        found.append(outcome)
+    return found
+
+
+def passed(found: list[Outcome]) -> bool:
+    """Correct on every input, with complete timings on every timed input."""
+    return any(o.input.timed for o in found) and all(o.status == "ok" for o in found)
+
+
+def overall_status(found: list[Outcome]) -> str:
+    """One word for a version: ok, pending, or the first failure in input order."""
+    if passed(found):
+        return "ok"
+    failed = [o.status for o in found if o.status not in ("ok", "pending", "stale")]
+    if failed:
+        return failed[0]
+    return "stale" if any(o.status == "stale" for o in found) else "pending"
+
+
+def headline_result(submission: Submission, runs: int) -> Result | None:
+    """The result to explain a version by: its first failure, else its newest result."""
+    for o in outcomes(submission, runs):
+        if o.current and o.result.status != "ok":
+            return o.result
+    done = [j for j in submission.jobs if j.result is not None]
+    return max(done, key=lambda j: j.id).result if done else None
+
+
+def result_is_stale(submission: Submission) -> bool:
+    """Some input's newest result was measured against an input that has since been replaced."""
+    for puzzle_input in submission.entry.puzzle.inputs:
+        result = newest_result(submission, puzzle_input)
+        if result is not None and result.report is not None and not measured_current_input(result, puzzle_input):
+            return True
+    return False
+
+
+@dataclass
 class Scored:
     submission: Submission
-    result: Result
-    score: Score  # wall time, ns
-    memory: Score | None = None  # peak resident memory, KiB
+    result: Result | None
+    score: Score  # wall time in ns, or with several timed inputs the geometric mean ratio to the best
+    memory: Score | None = None  # peak memory in KiB, or a ratio like score
+    inputs: list[Outcome] = field(default_factory=list)  # timed inputs, in order
+    multi: bool = False  # score and memory are ratios over several inputs
 
     @property
     def size(self) -> Score | None:
@@ -35,44 +129,6 @@ class Scored:
         return self.submission.entry.user.login
 
 
-def official_result(submission: Submission) -> Result | None:
-    """The newest finished official (or rerun) result of a submission."""
-    done = [j for j in submission.jobs if j.kind in ("official", "rerun") and j.result is not None]
-    return max(done, key=lambda j: j.id).result if done else None
-
-
-def current_input(puzzle: Puzzle) -> PuzzleInput | None:
-    return next((i for i in puzzle.inputs if i.kind == "official"), None)
-
-
-def measured_current_input(result: Result, puzzle: Puzzle) -> bool:
-    """True if the result was measured against the puzzle's current official input and answer."""
-    official = current_input(puzzle)
-    report = result.report or {}
-    return official is not None and report.get("input_sha256") == official.input_sha256 \
-        and report.get("expected_sha256") == official.expected_sha256
-
-
-def result_is_stale(submission: Submission) -> bool:
-    result = official_result(submission)
-    return result is not None and result.report is not None \
-        and not measured_current_input(result, submission.entry.puzzle)
-
-
-def submission_score(submission: Submission, runs: int, field: str = "wall_time_ns") -> Score | None:
-    """Score over the measured runs of the official result: wall time by default, or another
-    per-run sample field such as max_rss_kib."""
-    result = official_result(submission)
-    if result is None or result.status != "ok":
-        return None
-    if not measured_current_input(result, submission.entry.puzzle):
-        return None  # measured against an input that has since been replaced
-    values = [getattr(s, field) for s in result.samples if s.phase == "measured" and s.status == "ok"]
-    if len(values) != runs or any(v is None for v in values):
-        return None
-    return score(values)
-
-
 @dataclass(frozen=True)
 class Filter:
     """Which submissions a board counts. Empty fields match everything."""
@@ -84,21 +140,42 @@ class Filter:
             and (not self.category or submission.category == self.category)
 
 
-def scored_submissions(session: Session, puzzle: Puzzle, runs: int, only: Filter = Filter()) -> list[Scored]:
+def scored_submissions(session: Session, puzzle: Puzzle, runs: int, only: Filter = Filter(),
+                       input_id: int | None = None) -> list[Scored]:
+    """Every passing submission the filter keeps, scored on the puzzle's timed inputs. With one timed
+    input (or `input_id` naming one) scores are that input's time and memory; with several they are
+    geometric mean ratios to the best among these submissions on each input."""
     submissions = session.scalars(
         select(Submission).join(Entry).where(Entry.puzzle_id == puzzle.id)
         .options(selectinload(Submission.jobs).selectinload(Job.result).selectinload(Result.samples),
                  selectinload(Submission.entry).selectinload(Entry.user),
                  selectinload(Submission.entry).selectinload(Entry.puzzle).selectinload(Puzzle.inputs))
     ).all()
-    scored = []
+    passing = []
     for submission in submissions:
         if not only.matches(submission):
             continue
-        value = submission_score(submission, runs)
-        if value is not None:
-            scored.append(Scored(submission, official_result(submission), value,
-                                 submission_score(submission, runs, "max_rss_kib")))
+        found = outcomes(submission, runs)
+        if passed(found):
+            timed = [o for o in found if o.input.timed]
+            passing.append((submission, timed, headline_result(submission, runs)))
+    if not passing:
+        return []
+    timed_ids = [o.input.id for o in passing[0][1]]
+    if input_id is not None or len(timed_ids) == 1:
+        position = timed_ids.index(input_id) if input_id in timed_ids else 0
+        return [Scored(s, result, timed[position].time, timed[position].memory, timed)
+                for s, timed, result in passing]
+    best_time = [min(t[i].time.mean_ns for _, t, _ in passing) for i in range(len(timed_ids))]
+    with_memory = [t for _, t, _ in passing if all(o.memory is not None for o in t)]
+    best_memory = [min(t[i].memory.mean_ns for t in with_memory) for i in range(len(timed_ids))] \
+        if with_memory else []
+    scored = []
+    for s, timed, result in passing:
+        time = geometric_ratio([o.time for o in timed], best_time)
+        memory = geometric_ratio([o.memory for o in timed], best_memory) \
+            if best_memory and all(o.memory is not None for o in timed) else None
+        scored.append(Scored(s, result, time, memory, timed, multi=True))
     return scored
 
 
@@ -116,11 +193,11 @@ def best_by(scored: list[Scored], key, metric: str = "time") -> dict:
 
 
 def board(session: Session, puzzle: Puzzle, runs: int, view: str = "pb",
-          only: Filter = Filter(), metric: str = "time") -> list[tuple[int, Scored]]:
+          only: Filter = Filter(), metric: str = "time", input_id: int | None = None) -> list[tuple[int, Scored]]:
     """view='pb': one row per user (personal best). view='entries': best version of every named entry.
     Ranks are among the submissions the filter keeps, by the metric (time or memory); a personal
     best is the user's best submission by that metric."""
-    scored = scored_submissions(session, puzzle, runs, only)
+    scored = scored_submissions(session, puzzle, runs, only, input_id)
     if view == "entries":
         best = best_by(scored, lambda s: s.submission.entry_id, metric)
     else:
@@ -148,13 +225,18 @@ def languages(session: Session, puzzle: Puzzle | None = None) -> list[str]:
     return sorted(names.values(), key=str.casefold)
 
 
-def pb_history(entry: Entry, runs: int) -> list[tuple[Submission, Score | None, bool]]:
-    """Each version with its score and whether it set a new best for the entry."""
+def pb_history(entry: Entry, runs: int) -> list[tuple[Submission, Score | None, bool, str]]:
+    """Each version with its score (as on the board), whether it set a new best for the entry,
+    and its overall status."""
+    session = object_session(entry)
+    scores = {item.submission.id: item for item in scored_submissions(session, entry.puzzle, runs)} \
+        if session is not None else {}
     history, best = [], None
     for submission in entry.submissions:
-        value = submission_score(submission, runs)
+        item = scores.get(submission.id)
+        value = item.score if item else None
         improved = value is not None and (best is None or value.mean_ns < best)
         if improved:
             best = value.mean_ns
-        history.append((submission, value, improved))
+        history.append((submission, value, improved, overall_status(outcomes(submission, runs))))
     return history

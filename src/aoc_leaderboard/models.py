@@ -48,7 +48,17 @@ class Puzzle(Base):
     # Hide participants' names on this puzzle's board (admins and the owner still see them).
     anonymous: Mapped[bool] = mapped_column(default=False)
     open_at: Mapped[datetime | None]
-    inputs: Mapped[list["PuzzleInput"]] = relationship(back_populates="puzzle")
+    # Per-puzzle limits; None uses the site default (config.toml, or the worker's bench.toml).
+    runs: Mapped[int | None]  # timed runs per input
+    warmup: Mapped[int | None]  # untimed warm-up runs per input
+    timeout_seconds: Mapped[float | None]  # per run
+    build_timeout_seconds: Mapped[int | None]  # for the build script
+    inputs: Mapped[list["PuzzleInput"]] = relationship(
+        back_populates="puzzle", order_by="[PuzzleInput.position, PuzzleInput.id]")
+
+    @property
+    def timed_inputs(self) -> list["PuzzleInput"]:
+        return [i for i in self.inputs if i.timed]
 
     @property
     def sort_key(self) -> tuple:
@@ -63,13 +73,25 @@ class PuzzleInput(Base):
     __tablename__ = "puzzle_inputs"
     id: Mapped[int] = mapped_column(primary_key=True)
     puzzle_id: Mapped[int] = mapped_column(ForeignKey("puzzles.id"))
-    kind: Mapped[str] = mapped_column(String(20))  # "official" or "generality"
+    # "official": checked, timed and ranked. "generality": only checked for a correct answer.
+    kind: Mapped[str] = mapped_column(String(20))
+    name: Mapped[str | None] = mapped_column(String(40))  # e.g. "small", "large"
+    note: Mapped[str | None] = mapped_column(String(200))  # shown to participants, e.g. "~50 MB, generated"
+    position: Mapped[int | None]  # display and run order
     input_path: Mapped[str] = mapped_column(String(500))
     expected_path: Mapped[str] = mapped_column(String(500))
     # Workers cache inputs by these digests.
     input_sha256: Mapped[str | None] = mapped_column(String(64))
     expected_sha256: Mapped[str | None] = mapped_column(String(64))
     puzzle: Mapped[Puzzle] = relationship(back_populates="inputs")
+
+    @property
+    def timed(self) -> bool:
+        return self.kind == "official"
+
+    @property
+    def label(self) -> str:
+        return self.name or ("input" if self.timed else f"check {self.id}")
 
 
 class Worker(Base):

@@ -20,12 +20,12 @@ FAKE_BENCH = textwrap.dedent("""\
     import argparse, json, pathlib, sys
     p = argparse.ArgumentParser()
     for flag in ("--work-dir", "--project", "--prepare", "--run", "--input", "--expected",
-                 "--runs", "--warmup", "--fetch"):
+                 "--runs", "--warmup", "--fetch", "--timeout", "--prepare-timeout"):
         p.add_argument(flag)
     p.add_argument("--local", action="store_true")
     a = p.parse_args()
     project = pathlib.Path(a.project)
-    assert pathlib.Path(a.input).read_bytes() == b"1 2 3\\n"
+    size = len(pathlib.Path(a.input).read_bytes())
     mode = (project / "mode").read_text().strip() if (project / "mode").exists() else "ok"
     if mode == "prepare-fail":
         print("compiling...\\nerror: oops", flush=True)
@@ -36,13 +36,15 @@ FAKE_BENCH = textwrap.dedent("""\
     results = pathlib.Path(a.work_dir) / "results"
     results.mkdir(parents=True)
     base = int((project / "speed").read_text()) if (project / "speed").exists() else 1000
-    status = "wrong_output" if mode == "wrong" else "ok"
+    # Optional extra time per input byte, so solutions can differ by input size.
+    base += size * int((project / "per_byte").read_text()) if (project / "per_byte").exists() else 0
+    status = "wrong_output" if mode == "wrong" or (mode == "wrong-big" and size > 6) else "ok"
     rss = int((project / "memory").read_text()) if (project / "memory").exists() else 100
     run = lambda i: {"status": "ok", "wall_time_ns": base + i, "rusage": {"user_time_ns": base, "max_rss_kib": rss + i % 2},
                      "host": {"wall_time_ns": base * 1000}}
     import hashlib
     digest = lambda path: hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
-    report = {"schema_version": 1, "status": status, "runner_image_id": "sha256:" + "ab" * 32,
+    report = {"schema_version": 1, "status": status, "argv": sys.argv[1:], "runner_image_id": "sha256:" + "ab" * 32,
               "input_sha256": digest(a.input), "expected_sha256": digest(a.expected),
               "verification": {"status": status}, "warmup_runs": [],
               "measured_runs": [run(i) for i in range(int(a.runs))] if status == "ok" else [],
@@ -655,7 +657,7 @@ def test_admin_deletes_a_user_and_everything_they_made(env):
         assert session.query(Entry).count() == session.query(Submission).count() == session.query(Job).count() == 1
         assert session.query(LoginSession).filter_by(user_id=bob).count() == 0
     page = client.get("/admin", headers=as_user("admin")).text
-    assert 'id="new-puzzle"' in page and 'id="invite"' in page and "/delete" in page
+    assert "/admin/puzzles/new" in page and 'id="invite"' in page and "/delete" in page
 
 
 def test_failed_check_run_shows_program_output(env):
@@ -675,3 +677,109 @@ def test_failed_check_run_shows_program_output(env):
     assert "answer 41" in page and "debug!" in page and "What the program printed" in page
     assert "answer 41" in client.get("/submissions/1", headers=as_user("admin")).text
     assert "answer 41" not in client.get("/submissions/1", headers=as_user("bob")).text
+
+
+def add_input(client, name, data: bytes, answer: bytes = b"6\n", kind="official", puzzle=1):
+    r = client.post(f"/admin/puzzles/{puzzle}/inputs", headers=as_user("admin"),
+                    data={"name": name, "kind": kind, "note": f"{name} note"},
+                    files={"input": ("in.txt", data), "expected": ("ans.txt", answer)}, follow_redirects=False)
+    assert r.status_code == 303, r.text
+
+
+def test_several_inputs_rank_by_geometric_mean_with_tabs(env):
+    from aoc_leaderboard import boards
+    from aoc_leaderboard.models import Puzzle
+
+    settings, rs, app, client, api = env
+    add_puzzle(client)
+    # alice is quick to start but slow per byte; bob the other way round.
+    submit(client, "alice", "a", project(speed="100", per_byte="10"))
+    submit(client, "bob", "b", project(speed="1000", per_byte="1"))
+    drain(rs, api)
+    add_input(client, "large", b"1 2 3\n" * 100)  # queues every existing version on it
+    drain(rs, api)
+    with app.state.sessionmaker() as session:
+        puzzle = session.get(Puzzle, 1)
+        small, large = puzzle.timed_inputs
+        overall = boards.board(session, puzzle, settings.runs)
+        assert [row.user for _, row in overall] == ["alice", "bob"]
+        # alice: sqrt(1 * 6101/1601) ≈ 1.95; bob: sqrt(1007/161 * 1) ≈ 2.50 (means include the +i jitter)
+        assert overall[0][1].multi and 1.9 < overall[0][1].score.mean_ns < 2.0
+        assert 2.4 < overall[1][1].score.mean_ns < 2.6
+        assert [row.user for _, row in boards.board(session, puzzle, settings.runs, input_id=small.id)] == ["alice", "bob"]
+        assert [row.user for _, row in boards.board(session, puzzle, settings.runs, input_id=large.id)] == ["bob", "alice"]
+    page = client.get("/puzzles/1", headers=as_user("bob")).text
+    assert "Overall" in page and "×1.9" in page and "large note" in page and "large" in page
+    tab = client.get(f"/puzzles/1?input={large.id}", headers=as_user("bob")).text
+    assert "<strong>large</strong>" in tab and "×" not in tab.split("<table>")[1].split("</table>")[0]
+    detail = client.get("/submissions/1", headers=as_user("alice")).text
+    assert "overall" in detail and "large" in detail
+
+
+def test_check_only_input_must_pass_and_is_run_once(env):
+    from aoc_leaderboard import boards
+    from aoc_leaderboard.models import Job, Puzzle
+
+    settings, rs, app, client, api = env
+    add_puzzle(client)
+    add_input(client, "edge", b"1 2 3\n" * 3, kind="generality")
+    submit(client, "alice", "good", project())
+    submit(client, "bob", "general-fail", project(mode="wrong-big"))
+    drain(rs, api)
+    with app.state.sessionmaker() as session:
+        puzzle = session.get(Puzzle, 1)
+        assert [row.user for _, row in boards.board(session, puzzle, settings.runs)] == ["alice"]
+        check = session.query(Job).filter_by(kind="generality").first()
+        argv = check.result.report["argv"]
+        assert argv[argv.index("--runs") + 1] == "1" and argv[argv.index("--warmup") + 1] == "0"
+    page = client.get("/submissions/2", headers=as_user("bob")).text
+    assert "wrong_output" in page and "on input edge" in page
+
+
+def test_puzzle_limits_reach_the_worker(env):
+    from aoc_leaderboard.models import Job, Submission
+
+    settings, rs, app, client, api = env
+    add_puzzle(client)
+    r = client.post("/admin/puzzles/1", headers=as_user("admin"), follow_redirects=False,
+                    data={"runs": "4", "warmup": "1", "timeout_seconds": "2.5", "build_timeout_seconds": "900"})
+    assert r.status_code == 303
+    assert client.post("/admin/puzzles/1", headers=as_user("admin"),
+                       data={"runs": "90", "warmup": "20", "timeout_seconds": "", "build_timeout_seconds": ""}).status_code == 400
+    submit(client, "alice", "x", project())
+    drain(rs, api)
+    with app.state.sessionmaker() as session:
+        argv = session.query(Job).one().result.report["argv"]
+        options = dict(zip(argv[::2], argv[1::2]))
+        assert options["--runs"] == "4" and options["--warmup"] == "1"
+        assert options["--timeout"] == "2.5" and options["--prepare-timeout"] == "900"
+        assert session.query(Submission).one()  # scored with 4 runs:
+    page = client.get("/puzzles/1", headers=as_user("bob")).text
+    assert "then 4 timed runs" in page and "Time limit 2.5 s" in page and "build limit 900 s" in page
+    assert "alice" in page
+
+
+def test_new_puzzle_page_and_deleting_an_input(env):
+    from aoc_leaderboard.models import Job, Puzzle, PuzzleInput
+
+    settings, rs, app, client, api = env
+    page = client.get("/admin/puzzles/new", headers=as_user("admin")).text
+    assert 'name="build_timeout_seconds"' in page and 'name="input_name"' in page
+    r = client.post("/admin/puzzles", headers=as_user("admin"), follow_redirects=False,
+                    data={"title": "2-1", "input_name": "small", "runs": "5", "warmup": "", "timeout_seconds": "",
+                          "build_timeout_seconds": ""},
+                    files={"input": ("in.txt", b"1 2 3\n"), "expected": ("ans.txt", b"6\n")})
+    assert r.status_code == 303
+    add_input(client, "large", b"1 2 3\n" * 10)
+    submit(client, "alice", "x", project())
+    drain(rs, api)
+    with app.state.sessionmaker() as session:
+        puzzle = session.get(Puzzle, 1)
+        assert puzzle.runs == 5 and puzzle.warmup is None and [i.label for i in puzzle.inputs] == ["small", "large"]
+        large = puzzle.inputs[1].id
+        assert session.query(Job).count() == 2
+    r = client.post(f"/admin/puzzles/1/inputs/{large}/delete", headers=as_user("admin"), follow_redirects=False)
+    assert r.status_code == 303
+    with app.state.sessionmaker() as session:
+        assert session.get(PuzzleInput, large) is None and session.query(Job).count() == 1
+    assert "alice" in client.get("/puzzles/1", headers=as_user("bob")).text  # still ranked on the input left

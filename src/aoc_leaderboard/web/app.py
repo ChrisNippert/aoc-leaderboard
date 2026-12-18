@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import shutil
 import re
 from time import monotonic
 from pathlib import Path
@@ -19,7 +20,7 @@ from ..config import Settings, load_settings
 from ..db import init_db, make_engine
 from ..models import CATEGORIES, Entry, Job, LoginSession, Puzzle, PuzzleInput, Submission, User, Worker
 from ..names import Namer
-from ..scheduler import now, release_held
+from ..scheduler import now, queue_jobs, release_held
 from ..storage import Storage
 from ..treehash import IGNORED_DIRS
 from ..upload import (ARCHIVE_SUFFIXES, Duplicate, Limits, UploadError, create_submission, new_workspace,
@@ -82,6 +83,20 @@ def fmt_kib(value) -> str:
 
 
 templates.env.filters["kib"] = fmt_kib
+
+
+def fmt_score(value, metric: str = "time", multi: bool = False) -> str:
+    """A board value: time or memory, a ratio to the best when several inputs are combined, or tokens."""
+    if value is None:
+        return "–"
+    if metric == "size":
+        return f"{int(value.mean_ns)} tok"
+    if multi:
+        return f"×{value.mean_ns:.3f}"
+    return fmt_kib(value.mean_ns) if metric == "memory" else fmt_ns(value.mean_ns)
+
+
+templates.env.globals["fmt_score"] = fmt_score
 
 DESCRIPTION_LINK = re.compile(r"\[([^\]\r\n]+)\]\((https?://[^\s()]+)\)", re.IGNORECASE)
 
@@ -210,14 +225,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/puzzles/{puzzle_id}")
     def puzzle_board(request: Request, puzzle_id: int, view: str = "pb", language: str = "", category: str = "",
-                     by: str = "time", user: User = Depends(current_user), session: Session = Depends(get_session)):
+                     by: str = "time", input: int | None = None, user: User = Depends(current_user),
+                     session: Session = Depends(get_session)):
         puzzle = get_puzzle(session, puzzle_id)
         view = "entries" if view == "entries" else "pb"
         only = board_filter(language, category)
         by = by if by in boards.METRICS else "time"
+        timed = puzzle.timed_inputs
+        tab = next((i for i in timed if i.id == input), None) if len(timed) > 1 else None
         return render(request, "puzzle.html", user, puzzle=puzzle, view=view, only=only, by=by,
-                      languages=boards.languages(session, puzzle),
-                      rows=boards.board(session, puzzle, settings.runs, view, only, by))
+                      languages=boards.languages(session, puzzle), timed=timed, tab=tab,
+                      limits=puzzle_limits(puzzle), sizes={i.id: input_size(i) for i in puzzle.inputs},
+                      rows=boards.board(session, puzzle, settings.runs, view, only, by, tab.id if tab else None))
+
+    def puzzle_limits(puzzle: Puzzle) -> dict:
+        """The limits that apply to a puzzle: its own, else the site defaults (None: the worker's)."""
+        return {"runs": puzzle.runs or settings.runs,
+                "warmup": puzzle.warmup if puzzle.warmup is not None else settings.warmup,
+                "timeout": puzzle.timeout_seconds, "build_timeout": puzzle.build_timeout_seconds}
+
+    def input_size(row: PuzzleInput) -> int | None:
+        path = storage.input_files(row.id)[0]
+        return path.stat().st_size if path.is_file() else None
 
     @app.get("/submit")
     def submit_form(request: Request, puzzle: int | None = None, entry: str = "",
@@ -285,19 +314,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         submission = session.get(Submission, submission_id)
         if submission is None:
             raise HTTPException(404)
-        job = max(submission.jobs, key=lambda j: j.id, default=None)
         return render(request, "submission.html", user, new=new, same=[s for s in same.split(",") if s],
-                      **submission_context(submission, user, job))
+                      **submission_context(session, submission, user))
 
-    def submission_context(submission, user, job):
+    def active_job(submission) -> Job | None:
+        """The job to show progress for: the running one, else the next waiting, else the newest."""
+        jobs = sorted(submission.jobs, key=lambda j: j.id)
+        return next((j for j in jobs if j.state == "running"), None) \
+            or next((j for j in jobs if j.state in BUSY_STATES), None) or (jobs[-1] if jobs else None)
+
+    def submission_context(session, submission, user):
         entry = submission.entry
         visible = can_view_source(user, entry)
-        return dict(submission=submission, entry=entry, result=boards.official_result(submission),
-                    score=boards.submission_score(submission, settings.runs),
-                    memory=boards.submission_score(submission, settings.runs, "max_rss_kib"),
+        found = boards.outcomes(submission, settings.runs)
+        timed = [o for o in found if o.input.timed]
+        overall = next((s for s in boards.scored_submissions(session, entry.puzzle, settings.runs)
+                        if s.submission.id == submission.id), None)
+        job = active_job(submission)
+        waiting = [j for j in submission.jobs if j.state in BUSY_STATES]
+        return dict(submission=submission, entry=entry, result=boards.headline_result(submission, settings.runs),
+                    outcomes=found, overall=overall, status=boards.overall_status(found),
+                    score=timed[0].time if len(timed) == 1 else None,
+                    memory=timed[0].memory if len(timed) == 1 else None,
                     visible=visible, files=storage.list_files(submission.tree_hash) if visible else [],
                     can_delete=can_delete(user, entry), stale=boards.result_is_stale(submission),
-                    job=job, busy=job is not None and job.state in BUSY_STATES)
+                    job=job, busy=bool(waiting), jobs_left=len(waiting))
 
     @app.get("/submissions/{submission_id}/events")
     async def submission_events(request: Request, submission_id: int):
@@ -310,9 +351,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if previous is None:
                         raise HTTPException(404)
                     return None, "<p>This submission is no longer available.</p>", False
-                job = session.scalar(select(Job).where(Job.submission_id == submission_id)
-                                     .order_by(Job.id.desc()).limit(1))
-                state = (job.id, job.state, job.worker, job.progress) if job else ()
+                state = tuple((j.id, j.state, j.worker, j.progress) for j in sorted(submission.jobs, key=lambda j: j.id))
                 if state == previous:
                     return state, None, True
                 if previous is not None:
@@ -320,7 +359,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         user = current_user(request, session)
                     except (LoginRequired, HTTPException):
                         return None, "<p>Reload this page to sign in again.</p>", False
-                context = submission_context(submission, user, job)
+                context = submission_context(session, submission, user)
                 html = render(request, "_submission_status.html", user, **context).body.decode()
                 return state, html, context["busy"]
 
@@ -427,7 +466,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                   .join(Puzzle).order_by(Entry.name)).all()
         entries = sorted(entries, key=lambda e: e.puzzle.sort_key)
         return render(request, "me.html", user, entries=entries,
-                      best={e.id: min((s for _, s, _ in boards.pb_history(e, settings.runs) if s),
+                      best={e.id: min((s for _, s, _, _ in boards.pb_history(e, settings.runs) if s),
                                       key=lambda s: s.mean_ns, default=None) for e in entries})
 
     # --- admin ---
@@ -566,6 +605,68 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "more_lines": max(0, len(lines) - 5), "crlf": b"\r\n" in data,
                 "expected": expected.decode(errors="replace").rstrip("\n")}
 
+    def number(form, key: str, low, high, kind=int):
+        """An optional numeric form field: blank means None (use the default)."""
+        raw = str(form.get(key) or "").strip()
+        if not raw:
+            return None
+        try:
+            value = kind(raw)
+        except ValueError:
+            raise HTTPException(400, f"{key.replace('_', ' ')} must be a number") from None
+        if not low <= value <= high:
+            raise HTTPException(400, f"{key.replace('_', ' ')} must be from {low} to {high}")
+        return value
+
+    def input_fields(form, row: PuzzleInput) -> None:
+        if "name" in form:
+            row.name = str(form.get("name") or "").strip()[:40] or None
+        if "note" in form:
+            row.note = str(form.get("note") or "").strip()[:200] or None
+        if form.get("kind") in ("official", "generality"):
+            row.kind = str(form.get("kind"))
+
+    def queue_input(session, puzzle: Puzzle, row: PuzzleInput) -> int:
+        """Run every version of the puzzle on one input (after adding it or changing its role)."""
+        busy = {(j.submission_id, j.input_id) for j in session.scalars(
+            select(Job).where(Job.state.in_(("held", "queued", "running"))))}
+        count = 0
+        for submission in session.scalars(select(Submission).join(Entry).where(Entry.puzzle_id == puzzle.id)):
+            if (submission.id, row.id) not in busy:
+                queue_jobs(session, submission, [row], "rerun")
+                count += 1
+        session.flush()
+        release_held(session, settings.max_queued_per_user)
+        return count
+
+    def delete_jobs(session, jobs) -> None:
+        for job in jobs:
+            if job.result is not None:
+                for sample in job.result.samples:
+                    session.delete(sample)
+                session.delete(job.result)
+            session.delete(job)
+
+    def get_input(session, puzzle: Puzzle, input_id: int) -> PuzzleInput:
+        row = session.get(PuzzleInput, input_id)
+        if row is None or row.puzzle_id != puzzle.id:
+            raise HTTPException(404, "no such input")
+        return row
+
+    def apply_limits(form, puzzle: Puzzle) -> None:
+        if "runs" not in form:  # the limits fields come together
+            return
+        puzzle.runs = number(form, "runs", 1, 100)
+        puzzle.warmup = number(form, "warmup", 0, 50)
+        puzzle.timeout_seconds = number(form, "timeout_seconds", 1, 3600, float)
+        puzzle.build_timeout_seconds = number(form, "build_timeout_seconds", 10, 7200)
+        if (puzzle.runs or settings.runs) + (puzzle.warmup if puzzle.warmup is not None else settings.warmup) > 100:
+            raise HTTPException(400, "runs plus warm-up runs can be at most 100")
+
+    @app.get("/admin/puzzles/new")
+    def admin_new_puzzle_form(request: Request, user: User = Depends(require_admin)):
+        return render(request, "admin_new_puzzle.html", user, defaults=settings)
+
     @app.post("/admin/puzzles")
     async def admin_create_puzzle(request: Request, user: User = Depends(require_admin),
                                   session: Session = Depends(get_session)):
@@ -574,12 +675,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         subtitle=str(form.get("subtitle") or "").strip()[:200] or None,
                         description=str(form.get("description") or "").strip() or None,
                         anonymous=form.get("anonymous") == "1")
+        apply_limits(form, puzzle)
         session.add(puzzle)
         data, expected = await uploaded(form, "input"), await read_answer(form)
         if (data is None) != (expected is None):
             raise HTTPException(400, "give both the input and the expected answer, or neither")
         if data is not None:
-            row = PuzzleInput(puzzle=puzzle, kind="official", input_path="", expected_path="")
+            row = PuzzleInput(puzzle=puzzle, kind="official", input_path="", expected_path="", position=0,
+                              name=str(form.get("input_name") or "").strip()[:40] or None)
             session.add(row)
             store_input(session, row, data, expected)
         session.commit()
@@ -589,13 +692,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def admin_edit_puzzle_form(request: Request, puzzle_id: int, user: User = Depends(require_admin),
                                session: Session = Depends(get_session)):
         puzzle = get_puzzle(session, puzzle_id)
-        official = next((i for i in puzzle.inputs if i.kind == "official"), None)
-        generality = [input_summary(i) for i in puzzle.inputs if i.kind == "generality"]
         submissions = session.scalar(select(func.count(Submission.id)).join(Entry).where(Entry.puzzle_id == puzzle.id))
         stale = sum(1 for s in session.scalars(select(Submission).join(Entry).where(Entry.puzzle_id == puzzle.id))
                     if boards.result_is_stale(s))
-        return render(request, "admin_puzzle.html", user, puzzle=puzzle, official=input_summary(official),
-                      generality=generality, submissions=submissions, stale=stale)
+        return render(request, "admin_puzzle.html", user, puzzle=puzzle,
+                      inputs=[(row, input_summary(row)) for row in puzzle.inputs],
+                      submissions=submissions, stale=stale, defaults=settings)
 
     @app.post("/admin/puzzles/{puzzle_id}")
     async def admin_edit_puzzle(request: Request, puzzle_id: int, user: User = Depends(require_admin),
@@ -610,44 +712,91 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             puzzle.description = str(form.get("description") or "").strip() or None
         if "anonymous" in form:
             puzzle.anonymous = form.get("anonymous") == "1"
+        apply_limits(form, puzzle)
         data, expected = await uploaded(form, "input"), await read_answer(form)
-        if data is not None or expected is not None:
-            row = next((i for i in puzzle.inputs if i.kind == "official"), None)
+        if data is not None or expected is not None:  # replace the first timed input
+            row = next(iter(puzzle.timed_inputs), None)
             if row is None:
                 if data is None or expected is None:
-                    raise HTTPException(400, "the first official input needs both the input and the answer")
-                row = PuzzleInput(puzzle=puzzle, kind="official", input_path="", expected_path="")
+                    raise HTTPException(400, "the first input needs both the input and the answer")
+                row = PuzzleInput(puzzle=puzzle, kind="official", input_path="", expected_path="", position=0)
                 session.add(row)
             store_input(session, row, data, expected)
         session.commit()
         return RedirectResponse(f"/admin/puzzles/{puzzle.id}", status_code=303)
 
-    @app.post("/admin/puzzles/{puzzle_id}/generality")
-    async def admin_add_generality(request: Request, puzzle_id: int, user: User = Depends(require_admin),
-                                   session: Session = Depends(get_session)):
-        puzzle = get_puzzle(session, puzzle_id)
+    async def add_input(request: Request, puzzle: Puzzle, session, kind: str):
         form = await request.form()
         data, expected = await uploaded(form, "input"), await read_answer(form)
         if data is None or expected is None:
-            raise HTTPException(400, "a generality input needs both the input and the answer")
-        row = PuzzleInput(puzzle=puzzle, kind="generality", input_path="", expected_path="")
+            raise HTTPException(400, "an input needs both the input file and the answer")
+        position = max((i.position or 0 for i in puzzle.inputs), default=-1) + 1
+        row = PuzzleInput(puzzle=puzzle, kind=kind, input_path="", expected_path="", position=position)
+        input_fields(form, row)
         session.add(row)
         store_input(session, row, data, expected)
+        session.flush()
+        queue_input(session, puzzle, row)
         session.commit()
+        return RedirectResponse(f"/admin/puzzles/{puzzle.id}", status_code=303)
+
+    @app.post("/admin/puzzles/{puzzle_id}/inputs")
+    async def admin_add_input(request: Request, puzzle_id: int, user: User = Depends(require_admin),
+                              session: Session = Depends(get_session)):
+        return await add_input(request, get_puzzle(session, puzzle_id), session, "official")
+
+    @app.post("/admin/puzzles/{puzzle_id}/generality")
+    async def admin_add_generality(request: Request, puzzle_id: int, user: User = Depends(require_admin),
+                                   session: Session = Depends(get_session)):
+        return await add_input(request, get_puzzle(session, puzzle_id), session, "generality")
+
+    @app.post("/admin/puzzles/{puzzle_id}/inputs/{input_id}")
+    async def admin_edit_input(request: Request, puzzle_id: int, input_id: int, user: User = Depends(require_admin),
+                               session: Session = Depends(get_session)):
+        puzzle = get_puzzle(session, puzzle_id)
+        row = get_input(session, puzzle, input_id)
+        form = await request.form()
+        was_timed = row.timed
+        input_fields(form, row)
+        data, expected = await uploaded(form, "input"), await read_answer(form)
+        if data is not None or expected is not None:
+            store_input(session, row, data, expected)
+        session.flush()
+        if row.timed != was_timed:
+            queue_input(session, puzzle, row)  # a check-only result has no timings, and vice versa
+        session.commit()
+        return RedirectResponse(f"/admin/puzzles/{puzzle.id}", status_code=303)
+
+    @app.post("/admin/puzzles/{puzzle_id}/inputs/{input_id}/rerun")
+    def admin_rerun_input(puzzle_id: int, input_id: int, user: User = Depends(require_admin),
+                          session: Session = Depends(get_session)):
+        puzzle = get_puzzle(session, puzzle_id)
+        queue_input(session, puzzle, get_input(session, puzzle, input_id))
+        session.commit()
+        return RedirectResponse(f"/admin/puzzles/{puzzle.id}", status_code=303)
+
+    @app.post("/admin/puzzles/{puzzle_id}/inputs/{input_id}/delete")
+    def admin_delete_input(puzzle_id: int, input_id: int, user: User = Depends(require_admin),
+                           session: Session = Depends(get_session)):
+        puzzle = get_puzzle(session, puzzle_id)
+        row = get_input(session, puzzle, input_id)
+        delete_jobs(session, session.scalars(select(Job).where(Job.input_id == row.id)).all())
+        session.delete(row)
+        session.commit()
+        shutil.rmtree(storage.input_dir(input_id), ignore_errors=True)
         return RedirectResponse(f"/admin/puzzles/{puzzle.id}", status_code=303)
 
     @app.post("/admin/puzzles/{puzzle_id}/rerun")
     def admin_rerun_puzzle(puzzle_id: int, user: User = Depends(require_admin),
                            session: Session = Depends(get_session)):
         puzzle = get_puzzle(session, puzzle_id)
-        official = next((i for i in puzzle.inputs if i.kind == "official"), None)
-        if official is None:
-            raise HTTPException(400, "this puzzle has no official input")
+        if not puzzle.timed_inputs:
+            raise HTTPException(400, "this puzzle has no timed input")
         busy = {job.submission_id for job in session.scalars(
             select(Job).where(Job.state.in_(("held", "queued", "running"))))}
         for submission in session.scalars(select(Submission).join(Entry).where(Entry.puzzle_id == puzzle.id)):
             if submission.id not in busy:
-                session.add(Job(submission=submission, input=official, kind="rerun", state="queued"))
+                queue_jobs(session, submission, puzzle.inputs, "rerun", state="queued")
         session.commit()
         return RedirectResponse(f"/admin/puzzles/{puzzle.id}", status_code=303)
 
@@ -657,9 +806,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         submission = session.get(Submission, submission_id)
         if submission is None:
             raise HTTPException(404)
-        official = session.scalar(select(PuzzleInput).where(PuzzleInput.puzzle_id == submission.entry.puzzle_id,
-                                                            PuzzleInput.kind == "official"))
-        session.add(Job(submission=submission, input=official, kind="rerun", state="queued"))
+        queue_jobs(session, submission, submission.entry.puzzle.inputs, "rerun", state="queued")
         session.commit()
         return RedirectResponse(f"/submissions/{submission_id}", status_code=303)
 

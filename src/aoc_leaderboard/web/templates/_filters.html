@@ -1,6 +1,7 @@
 {# Board filters. Expects only (boards.Filter), by (metric), languages, and optionally view. #}
 <form method="get" class="filters">
   {% if view %}<input type="hidden" name="view" value="{{ view }}">{% endif %}
+  {% if tab %}<input type="hidden" name="input" value="{{ tab.id }}">{% endif %}
   <label>Rank by
     <select name="by" onchange="this.form.submit()">
       {% for key, label in metrics.items() %}<option value="{{ key }}" {% if by == key %}selected{% endif %}>{{ label }}</option>{% endfor %}
@@ -16,6 +17,6 @@
       {% for key, label in categories.items() %}<option value="{{ key }}" {% if only.category == key %}selected{% endif %}>{{ label }}</option>{% endfor %}
     </select></label>
   <noscript><button>Filter</button></noscript>
-  {% if only.language or only.category %}<a href="?{% if view %}view={{ view }}{% endif %}{% if by != 'time' %}{{ '&' if view else '' }}by={{ by }}{% endif %}">clear filters</a>
+  {% if only.language or only.category %}<a href="?{% if view %}view={{ view }}{% endif %}{% if tab %}&input={{ tab.id }}{% endif %}{% if by != 'time' %}{{ '&' if view else '' }}by={{ by }}{% endif %}">clear filters</a>
   <span class="muted">Ranks are among the shown submissions only.</span>{% endif %}
 </form>

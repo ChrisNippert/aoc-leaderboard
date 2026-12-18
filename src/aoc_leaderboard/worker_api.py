@@ -79,17 +79,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if job is None:
             return Response(status_code=204)
         submission, puzzle_input = job.submission, job.input
+        puzzle = submission.entry.puzzle
         manifest = fetch_manifest.render_manifest(submission.manifest) if submission.manifest else None
+        # A check-only input needs one correct run, not timings.
+        runs, warmup = ((puzzle.runs or settings.runs), (puzzle.warmup if puzzle.warmup is not None
+                                                          else settings.warmup)) if puzzle_input.timed else (1, 0)
         return {
             "job_id": job.id,
             "lease_seconds": settings.lease_seconds,
-            "runs": settings.runs,
-            "warmup": settings.warmup,
+            "runs": runs,
+            "warmup": warmup,
+            "timeout": puzzle.timeout_seconds,  # None: the worker's default
+            "prepare_timeout": puzzle.build_timeout_seconds,
             "tree_hash": submission.tree_hash,
             "prepare": submission.prepare_script,
             "run": submission.run_path,
             "manifest_toml": manifest,
-            "input": {"id": puzzle_input.id, "input_sha256": puzzle_input.input_sha256,
+            "input": {"id": puzzle_input.id, "name": puzzle_input.label, "input_sha256": puzzle_input.input_sha256,
                       "expected_sha256": puzzle_input.expected_sha256},
         }
 

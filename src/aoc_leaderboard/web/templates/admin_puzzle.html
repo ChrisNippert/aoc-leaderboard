@@ -19,44 +19,79 @@
   <p><button>Save details</button></p>
 </form>
 
+<form method="post" action="/admin/puzzles/{{ puzzle.id }}" class="card">
+  <strong>Limits</strong> <span class="muted">(blank uses the default)</span>
+  {% include "_limits_fields.html" %}
+  <p class="muted">These apply to every input of this puzzle and are shown on its board. Changing them doesn't rerun
+    anything; results with a different number of timed runs stop counting until they're rerun.</p>
+  <button>Save limits</button>
+</form>
+
+<div class="section-head"><h3>Inputs</h3>
+  <a class="button" href="#add-input">Add input</a></div>
+<p class="muted">Every version runs on every input and must be correct on all of them. <strong>Timed</strong> inputs
+  are also measured: with one, the board ranks by its time; with several, by the geometric mean of time ÷ best time
+  on each input, and each input gets its own tab. <strong>Check only</strong> inputs are run once for correctness.</p>
+{% for row, info in inputs %}
 <div class="card">
-  <strong>Official input</strong>
-  {% if official %}
-  <p>{{ official.bytes }} bytes · {{ official.lines }} line{{ "s" if official.lines != 1 }}{% if official.crlf %} · <span class="bad">has Windows (CRLF) line endings</span>{% endif %}
-     · sha256 <code>{{ official.row.input_sha256[:12] }}</code></p>
-  <pre>{% for line in official.preview %}{{ line }}
-{% endfor %}{% if official.more_lines %}… {{ official.more_lines }} more line{{ "s" if official.more_lines != 1 }}{% endif %}</pre>
-  <p>Expected answer: <code>{{ official.expected }}</code></p>
-  {% else %}
-  <p class="bad">No official input yet, so nobody can submit.</p>
-  {% endif %}
-  <form method="post" action="/admin/puzzles/{{ puzzle.id }}" enctype="multipart/form-data">
-    <label>Replace input file <input type="file" name="input"></label>
-    <label>Replace expected answer: file <input type="file" name="expected"> or text <input type="text" name="expected_text"></label>
-    <p class="muted">You can replace just one of them. Check that the answer matches the input, for example by running your own solution on the file. Results measured against an older input stop counting until they're rerun.</p>
-    <button>Replace</button>
+  <form method="post" action="/admin/puzzles/{{ puzzle.id }}/inputs/{{ row.id }}" enctype="multipart/form-data">
+    <div class="input-head">
+      <strong>{{ row.label }}</strong>
+      <span class="tag {{ '' if row.timed else 'muted-tag' }}">{{ "timed" if row.timed else "check only" }}</span>
+      {% if info %}<span class="muted">{{ info.bytes }} bytes · {{ info.lines }} line{{ "s" if info.lines != 1 }} · sha256 <code>{{ row.input_sha256[:12] }}</code></span>{% endif %}
+    </div>
+    {% if info %}
+    {% if info.crlf %}<p class="bad">Has Windows (CRLF) line endings.</p>{% endif %}
+    <pre>{% for line in info.preview %}{{ line }}
+{% endfor %}{% if info.more_lines %}… {{ info.more_lines }} more line{{ "s" if info.more_lines != 1 }}{% endif %}</pre>
+    <p>Expected answer: <code>{{ info.expected }}</code></p>
+    {% else %}<p class="bad">The input file is missing.</p>{% endif %}
+    <details><summary>Edit</summary>
+      <div class="limits">
+        <label>Name <input type="text" name="name" value="{{ row.name or '' }}" maxlength="40" placeholder="e.g. small"></label>
+        <label>Role <select name="kind">
+          <option value="official" {% if row.timed %}selected{% endif %}>timed</option>
+          <option value="generality" {% if not row.timed %}selected{% endif %}>check only</option></select></label>
+      </div>
+      <label>Note for participants <input type="text" name="note" value="{{ row.note or '' }}" maxlength="200" placeholder="e.g. ~50 MB, generated"></label>
+      <label>Replace input file <input type="file" name="input"></label>
+      <label>Replace expected answer: file <input type="file" name="expected"> or text <input type="text" name="expected_text"></label>
+      <p class="muted">You can replace just one part. Results measured against an older file or answer stop counting
+        until they're rerun. Changing the role reruns every version on this input.</p>
+      <p><button>Save input</button></p>
+    </details>
   </form>
+  <div class="input-actions">
+    <form method="post" action="/admin/puzzles/{{ puzzle.id }}/inputs/{{ row.id }}/rerun" class="inline"
+          onsubmit="return confirm('Run every version of {{ puzzle.title }} on {{ row.label }} again?')">
+      <button class="button secondary">Rerun on this input</button></form>
+    <form method="post" action="/admin/puzzles/{{ puzzle.id }}/inputs/{{ row.id }}/delete" class="inline"
+          onsubmit="return confirm('Delete the input {{ row.label }} and every result on it? This cannot be undone.')">
+      <button class="danger">Delete input</button></form>
+  </div>
 </div>
+{% else %}
+<p class="bad">No inputs yet, so nobody can submit.</p>
+{% endfor %}
+
+<form method="post" action="/admin/puzzles/{{ puzzle.id }}/inputs" enctype="multipart/form-data" class="card" id="add-input">
+  <strong>Add an input</strong>
+  <div class="limits">
+    <label>Name <input type="text" name="name" maxlength="40" placeholder="e.g. large" required></label>
+    <label>Role <select name="kind"><option value="official">timed</option><option value="generality">check only</option></select></label>
+  </div>
+  <label>Note for participants (optional) <input type="text" name="note" maxlength="200" placeholder="e.g. ~50 MB, generated"></label>
+  <label>Input file <input type="file" name="input" required></label>
+  <label>Expected answer: file <input type="file" name="expected"> or text <input type="text" name="expected_text"></label>
+  <p class="muted">Every existing version is queued to run on it.</p>
+  <p><button>Add input</button></p>
+</form>
 
 <div class="card">
   <strong>Submissions</strong>
   <p>{{ submissions }} submission version{{ "s" if submissions != 1 }}{% if stale %}, <span class="bad">{{ stale }} measured against an older input</span>{% endif %}.</p>
   <form method="post" action="/admin/puzzles/{{ puzzle.id }}/rerun" class="inline"
-        onsubmit="return confirm('Queue a rerun of every submission for {{ puzzle.title }}?')">
+        onsubmit="return confirm('Queue a rerun of every submission for {{ puzzle.title }} on every input?')">
     <button>Rerun all submissions</button></form>
-</div>
-
-<div class="card">
-  <strong>Generality inputs</strong> <span class="muted">(extra inputs for checking that solutions are general)</span>
-  {% for g in generality if g %}
-  <p>#{{ g.row.id }}: {{ g.bytes }} bytes, {{ g.lines }} lines, answer <code>{{ g.expected }}</code></p>
-  {% else %}
-  <p class="muted">None yet.</p>
-  {% endfor %}
-  <form method="post" action="/admin/puzzles/{{ puzzle.id }}/generality" enctype="multipart/form-data">
-    <label>Input file <input type="file" name="input" required></label>
-    <label>Expected answer: file <input type="file" name="expected"> or text <input type="text" name="expected_text"></label>
-    <button>Add generality input</button>
-  </form>
 </div>
 {% endblock %}
