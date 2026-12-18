@@ -23,9 +23,9 @@ sudo find /srv/aoc-leaderboard -mindepth 1 -maxdepth 1 ! -name config.toml ! -na
 sudo cp -a "$staging"/. /srv/aoc-leaderboard/
 sudo chown -R aoc:aoc /srv/aoc-leaderboard
 echo "$REVISION" | sudo -u aoc tee /srv/aoc-leaderboard/REVISION >/dev/null
-cd /srv/aoc-leaderboard
-sudo -u aoc -H /usr/local/bin/uv sync --frozen --no-dev --quiet
-sudo cp deploy/cloud/aoc-web.service deploy/cloud/aoc-worker-api.service /etc/systemd/system/
+sudo -u aoc -H sh -c 'cd /srv/aoc-leaderboard && /usr/local/bin/uv sync --frozen --no-dev --quiet'
+sudo cp /srv/aoc-leaderboard/deploy/cloud/aoc-web.service /srv/aoc-leaderboard/deploy/cloud/aoc-worker-api.service \
+    /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl restart aoc-web aoc-worker-api
 sleep 2
