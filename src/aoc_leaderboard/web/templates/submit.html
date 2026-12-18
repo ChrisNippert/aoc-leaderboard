@@ -23,10 +23,13 @@
   <div class="dropzone" id="dropzone">
     <div><strong>Drop your project here</strong></div>
     <div class="muted">a folder, an archive (.tar.gz, .tgz, .tar, .zip) or your source files</div>
-    <div class="drop-actions">
-      <label class="button secondary">Choose files or archive<input type="file" id="pick-files" name="folder" multiple class="hidden-input"></label>
-      <label class="button secondary">Choose folder<input type="file" id="pick-folder" name="folder" webkitdirectory multiple class="hidden-input"></label>
-    </div>
+    <details id="project-picker">
+      <summary class="button secondary">Choose project ▾</summary>
+      <div class="drop-actions">
+        <label class="button secondary">Files or archive<input type="file" id="pick-files" name="folder" multiple class="hidden-input"></label>
+        <label class="button secondary">Folder<input type="file" id="pick-folder" name="folder" webkitdirectory multiple class="hidden-input"></label>
+      </div>
+    </details>
     <div id="selection" hidden>
       <span id="selection-kind" class="tag"></span> <span id="selection-name"></span>
       <button type="button" class="link" id="selection-clear">clear</button>
@@ -91,6 +94,7 @@ function ignorePatterns(text) {
   const form = document.querySelector('form[action="/submit"]');
   const zone = document.getElementById("dropzone");
   if (!form || !zone) return;
+  const picker = document.getElementById("project-picker");
   const pickFiles = document.getElementById("pick-files"), pickFolder = document.getElementById("pick-folder");
   const summary = document.getElementById("folder-summary"), selection = document.getElementById("selection");
   const kindTag = document.getElementById("selection-kind"), nameText = document.getElementById("selection-name");
@@ -202,14 +206,23 @@ function ignorePatterns(text) {
   pickFiles.addEventListener("change", () => {
     pickFolder.value = "";
     choose([...pickFiles.files].map(file => ({ file, path: file.name })), false);
+    closePicker();
   });
   pickFolder.addEventListener("change", () => {
     pickFiles.value = "";
     choose([...pickFolder.files].map(file => ({ file, path: file.webkitRelativePath || file.name })), true);
+    closePicker();
   });
+  function closePicker() {
+    if (picker.contains(document.activeElement)) picker.querySelector("summary").focus();
+    picker.open = false;
+  }
   document.getElementById("selection-clear").addEventListener("click", clear);
   zone.addEventListener("click", event => {
-    if (!event.target.closest("label, button, #selection")) pickFiles.click();
+    if (!event.target.closest("#project-picker, button, #selection")) {
+      picker.open = !picker.open;
+      picker.querySelector("summary").focus();
+    }
   });
   for (const type of ["dragenter", "dragover"]) {
     zone.addEventListener(type, event => { event.preventDefault(); zone.classList.add("dragging"); });
@@ -220,6 +233,7 @@ function ignorePatterns(text) {
   zone.addEventListener("drop", async event => {
     event.preventDefault();
     zone.classList.remove("dragging");
+    closePicker();
     pickFiles.value = pickFolder.value = "";
     report("Reading…");
     try {
