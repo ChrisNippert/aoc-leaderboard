@@ -390,6 +390,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return next((j for j in jobs if j.state == "running"), None) \
             or next((j for j in jobs if j.state in BUSY_STATES), None) or (jobs[-1] if jobs else None)
 
+    def can_rerun(submission: Submission) -> bool:
+        states = {job.state for job in submission.jobs}
+        return bool(states & {"done", "failed"}) and not (states & BUSY_STATES)
+
     def submission_context(session, submission, user):
         entry = submission.entry
         visible = can_view_source(user, entry)
@@ -404,7 +408,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     score=timed[0].time if len(timed) == 1 else None,
                     memory=timed[0].memory if len(timed) == 1 else None,
                     visible=visible, files=storage.list_files(submission.tree_hash) if visible else [],
-                    can_delete=can_delete(user, entry), stale=boards.result_is_stale(submission),
+                    can_delete=can_delete(user, entry), can_rerun=user.is_admin and can_rerun(submission),
+                    stale=boards.result_is_stale(submission),
                     job=job, busy=bool(waiting), jobs_left=len(waiting))
 
     @app.get("/submissions/{submission_id}/events")
@@ -935,6 +940,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         submission = session.get(Submission, submission_id)
         if submission is None:
             raise HTTPException(404)
+        if not can_rerun(submission):
+            raise HTTPException(409, "A run must finish before this submission can be rerun.")
         queue_jobs(session, submission, submission.entry.puzzle.inputs, "rerun", state="queued")
         session.commit()
         return RedirectResponse(f"/submissions/{submission_id}", status_code=303)

@@ -67,7 +67,7 @@
   {% if not busy and ((result and result.status != "ok") or (job and job.state == "failed")) %}
   <a class="button" href="/puzzles/{{ entry.puzzle_id }}/submit{% if user.id == entry.user_id %}?entry={{ entry.name|urlencode }}{% endif %}">Submit again</a>
   {% endif %}
-  {% if user.is_admin %}
+  {% if can_rerun %}
   <form method="post" action="/admin/submissions/{{ submission.id }}/rerun" class="inline"><button>Rerun</button></form>
   {% endif %}
   {% if can_delete %}

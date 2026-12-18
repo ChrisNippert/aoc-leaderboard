@@ -472,6 +472,10 @@ def test_live_progress(env, monkeypatch):
     settings, rs, app, client, api = env
     add_puzzle(client)
     submit(client, "alice", "x", project())
+    admin = as_user("admin")
+    rerun = "/admin/submissions/1/rerun"
+    assert rerun not in client.get("/submissions/1", headers=admin).text
+    assert client.post(rerun, headers=admin).status_code == 409
     auth = {"X-Worker": "home", "Authorization": f"Bearer {TOKEN}"}
     job = api.post("/v1/claim", headers=auth).json()
     assert "Picked up" in client.get("/submissions/1", headers=as_user("alice")).text
@@ -506,9 +510,11 @@ def test_live_progress(env, monkeypatch):
         response = client.get("/submissions/1/events", headers=as_user("admin"))
     initial, progress, finished, *_ = response.text.split("\n\n")
     assert '<hx-partial hx-target="#submission-report-content">' in initial
+    assert rerun not in initial
     assert progress.startswith('data: <hx-partial hx-target="#submission-progress">')
     assert "Uploading results" in progress and "Worker log" not in progress and "Source" not in progress
     assert "No result yet." in finished
+    assert rerun in finished
     assert '<hx-partial hx-target="#submission-report-content">' in finished
 
     # A connection made after the job finishes still gets the final state.
@@ -523,6 +529,9 @@ def test_live_progress(env, monkeypatch):
     assert "hx-sse:connect" not in page
     assert 'href="/puzzles/1/submit?entry=x">Submit again</a>' in page
     assert 'href="/puzzles/1/submit">Submit again</a>' in response.text
+    assert client.post(rerun, headers=admin, follow_redirects=False).status_code == 303
+    assert rerun not in client.get("/submissions/1", headers=admin).text
+    assert client.post(rerun, headers=admin).status_code == 409
 
 
 def test_runner_forwards_bench_progress(tmp_path):
