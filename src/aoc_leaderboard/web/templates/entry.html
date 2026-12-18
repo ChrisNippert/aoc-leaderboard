@@ -8,7 +8,7 @@
   Source is <strong>{{ "public" if entry.source_public else "private" }}</strong>.
   <input type="hidden" name="public" value="{{ '0' if entry.source_public else '1' }}">
   <button>Make {{ "private" if entry.source_public else "public" }}</button>
-  · <a href="/submit?puzzle={{ entry.puzzle.id }}&entry={{ entry.name }}">Submit a new version</a>
+  · <a href="/puzzles/{{ entry.puzzle_id }}/submit?entry={{ entry.name|urlencode }}">Submit a new version</a>
 </form>
 {% endif %}
 

@@ -249,22 +249,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return path.stat().st_size if path.is_file() else None
 
     @app.get("/submit")
-    def submit_form(request: Request, puzzle: int | None = None, entry: str = "",
-                    user: User = Depends(current_user), session: Session = Depends(get_session)):
-        return render(request, "submit.html", user, puzzles=puzzle_list(session), selected=puzzle, entry=entry,
-                      error=None)
+    def legacy_submit_form(puzzle: int | None = None, entry: str = ""):
+        target = "/" if puzzle is None else f"/puzzles/{puzzle}/submit"
+        if puzzle is not None and entry:
+            target += f"?entry={quote(entry, safe='')}"
+        return RedirectResponse(target, status_code=303)
 
-    @app.post("/submit")
+    @app.get("/puzzles/{puzzle_id}/submit")
+    def submit_form(request: Request, puzzle_id: int, entry: str = "",
+                    user: User = Depends(current_user), session: Session = Depends(get_session)):
+        return render(request, "submit.html", user, puzzle=get_puzzle(session, puzzle_id), entry=entry, error=None)
+
+    @app.post("/submit", include_in_schema=False)
+    @app.post("/puzzles/{puzzle_id:int}/submit")
     async def submit(request: Request, user: User = Depends(current_user), session: Session = Depends(get_session)):
         length = int(request.headers.get("content-length") or 0)
         if length > settings.max_upload_mib << 20:
             raise HTTPException(413, f"upload larger than {settings.max_upload_mib} MiB")
         form = await request.form(max_files=settings.max_files + 1, max_fields=50)
-        puzzles = puzzle_list(session)
-        try:
-            selected = int(str(form.get("puzzle", "")))
-        except ValueError:
-            selected = None
+        puzzle_id = request.path_params.get("puzzle_id")
+        if puzzle_id is None:
+            # Previously opened forms send the puzzle in the multipart body.
+            try:
+                puzzle_id = int(str(form.get("puzzle", "")))
+            except ValueError:
+                return PlainTextResponse("Choose a puzzle.", status_code=400)
+        puzzle = get_puzzle(session, puzzle_id)
         entry_name = str(form.get("entry", "")).strip().lower()
         archive = form.get("archive")
         folder = [f for f in form.getlist("folder") if isinstance(f, UploadFile) and f.filename]
@@ -275,13 +285,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         limits = Limits.from_settings(settings)
 
         def fail(message, status=400):
-            return render(request, "submit.html", user, status_code=status, puzzles=puzzles, selected=selected,
+            return render(request, "submit.html", user, status_code=status, puzzle=puzzle,
                           entry=entry_name, error=message)
 
         try:
-            if selected is None or session.get(Puzzle, selected) is None:
-                raise UploadError("choose a puzzle")
-            puzzle = get_puzzle(session, selected)
             with new_workspace() as temporary:
                 root = Path(temporary) / "project"
                 root.mkdir()

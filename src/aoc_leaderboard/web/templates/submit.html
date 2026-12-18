@@ -1,20 +1,11 @@
 {% extends "base.html" %}
-{% block title %}Submit{% endblock %}
+{% block title %}Submit for {{ puzzle.title }}{% endblock %}
 {% block content %}
-<h2>Submit</h2>
+<h2>Submit for <a href="/puzzles/{{ puzzle.id }}">{{ puzzle.title }}</a>{% if puzzle.subtitle %} <span class="muted">{{ puzzle.subtitle }}</span>{% endif %}</h2>
+{% if puzzle.description %}<p style="white-space: pre-wrap">{{ puzzle.description|puzzle_description }}</p>{% endif %}
 {% if error %}<div class="card error">{{ error }}</div>{% endif %}
-{% if not puzzles %}
-<p class="muted">No puzzles are open yet.</p>
-{% else %}
-<form method="post" action="/submit" enctype="multipart/form-data"
+<form id="submission-form" method="post" action="/puzzles/{{ puzzle.id }}/submit" enctype="multipart/form-data"
       data-max-bytes="{{ max_upload_mib * 1048576 }}" data-max-files="{{ max_files }}">
-  <label for="puzzle">Puzzle</label>
-  <select id="puzzle" name="puzzle" required>
-    {% for p in puzzles %}
-    <option value="{{ p.id }}" {% if p.id == selected %}selected{% endif %}>{{ p.title }}{% if p.subtitle %}: {{ p.subtitle }}{% endif %}</option>
-    {% endfor %}
-  </select>
-
   <label for="entry">Entry name</label>
   <input type="text" id="entry" name="entry" value="{{ entry }}" required pattern="[a-z0-9][a-z0-9._\-]{0,63}" placeholder="e.g. my-solution">
   <div class="muted">Uploading to an existing entry name adds a new version.</div>
@@ -88,7 +79,7 @@ function ignorePatterns(text) {
 }
 // --- end matcher ---
 (() => {
-  const form = document.querySelector('form[action="/submit"]');
+  const form = document.getElementById("submission-form");
   const zone = document.getElementById("dropzone");
   if (!form || !zone) return;
   const pickFiles = document.getElementById("pick-files");
@@ -297,5 +288,4 @@ function ignorePatterns(text) {
     <li>Don't upload compiled binaries; everything is built from source on the worker.</li>
   </ul>
 </div>
-{% endif %}
 {% endblock %}

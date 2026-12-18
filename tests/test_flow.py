@@ -87,7 +87,7 @@ def project(**files) -> bytes:
 
 
 def submit(client, login, entry, archive: bytes, name="p.tar.gz", puzzle="1"):
-    return client.post("/submit", headers=as_user(login), data={"puzzle": puzzle, "entry": entry},
+    return client.post(f"/puzzles/{puzzle}/submit", headers=as_user(login), data={"entry": entry},
                        files={"archive": (name, archive)}, follow_redirects=False)
 
 
@@ -242,6 +242,19 @@ def test_puzzle_description_links(env):
     board = client.get("/puzzles/1", headers=as_user("alice")).text
     assert '<a href="https://example.com/puzzle?a=1&amp;b=2">the puzzle</a>' in board
     assert "&lt;b&gt;first&lt;/b&gt;" in board
+    submission_path = "/puzzles/1/submit"
+    assert f'href="{submission_path}"' in board
+    legacy = client.get("/submit?puzzle=1&entry=first", headers=admin, follow_redirects=False)
+    assert legacy.headers["location"] == f"{submission_path}?entry=first"
+    form = client.get(legacy.headers["location"], headers=admin).text
+    assert f'action="{submission_path}"' in form
+    assert 'name="puzzle"' not in form
+    assert 'name="entry" value="first"' in form
+    assert '<a href="https://example.com/puzzle?a=1&amp;b=2">the puzzle</a>' in form
+    error = client.post(submission_path, headers=admin, data={"puzzle": "999", "entry": "first"})
+    assert error.status_code == 400
+    assert f'action="{submission_path}"' in error.text
+    assert "choose a folder, an archive or your project files" in error.text
     client.post(created.headers["location"], headers=admin, data={"description": "[unsafe](javascript:alert)"})
     board = client.get("/puzzles/1", headers=as_user("alice")).text
     assert "[unsafe](javascript:alert)" in board
@@ -474,8 +487,8 @@ def test_live_progress(env):
     assert response.text.endswith("event: done\ndata: complete\n\n")
     page = client.get("/submissions/1", headers=as_user("alice")).text
     assert "hx-sse:connect" not in page
-    assert 'href="/submit?puzzle=1&amp;entry=x">Submit again</a>' in page
-    assert 'href="/submit?puzzle=1">Submit again</a>' in response.text
+    assert 'href="/puzzles/1/submit?entry=x">Submit again</a>' in page
+    assert 'href="/puzzles/1/submit">Submit again</a>' in response.text
 
 
 def test_runner_forwards_bench_progress(tmp_path):
@@ -510,7 +523,7 @@ def test_submit_page_filters_folders(env):
 
     settings, rs, app, client, api = env
     add_puzzle(client)
-    page = client.get("/submit", headers=as_user("alice")).text
+    page = client.get("/puzzles/1/submit", headers=as_user("alice")).text
     # The browser drops the same built-in directories the server skips, before uploading.
     assert "const IGNORED_DIRS = new Set(" in page
     assert all(f'"{name}"' in page for name in IGNORED_DIRS)

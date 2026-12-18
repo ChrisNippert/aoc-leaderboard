@@ -52,7 +52,7 @@
     .button:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
     button.danger { color: var(--bad); background: none; border-color: var(--bad); }
     button.danger:hover { filter: none; background: color-mix(in srgb, var(--bad) 12%, transparent); }
-    form[action="/submit"] select, form[action="/submit"] input[type=text] { width: 100%; max-width: 520px; }
+    #submission-form input[type=text] { width: 100%; max-width: 520px; }
     .hidden-input { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
     label.button { margin: 0; position: relative; }
     .dropzone { border: 2px dashed var(--line); border-radius: 10px; padding: 20px 16px; text-align: center;
@@ -124,7 +124,7 @@
     <h1><a href="/">AoC Leaderboard</a></h1>
     {% if user %}
     <nav>
-      <a href="/submit">Submit</a><a href="/me">My entries</a><a href="/rules">Rules</a>{% if user.is_admin %}<a href="/admin">Admin</a>{% endif %}
+      <a href="/me">My entries</a><a href="/rules">Rules</a>{% if user.is_admin %}<a href="/admin">Admin</a>{% endif %}
       <span class="muted">{{ user.display_name or user.login }}{% if user.is_admin %} (admin){% endif %}</span>
       {% if auth_mode == "keys" %}<form method="post" action="/logout" style="display:inline"><button class="link">Sign out</button></form>{% endif %}
     </nav>

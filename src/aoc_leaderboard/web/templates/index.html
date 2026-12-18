@@ -12,7 +12,7 @@
     <td class="num">{% if lead %}{{ fmt_score(lead.score, "time", lead.multi) }}{% endif %}</td>
     <td class="num">{% if lead %}{{ fmt_score(lead.memory, "memory", lead.multi) }}{% endif %}</td>
     <td class="num">{% if lead and lead.submission.code_tokens is not none %}{{ lead.submission.code_tokens }} tok{% endif %}</td>
-    <td><a href="/submit?puzzle={{ p.id }}">submit</a></td>
+    <td><a href="/puzzles/{{ p.id }}/submit">submit</a></td>
   </tr>
   {% endfor %}
 </table></div>
