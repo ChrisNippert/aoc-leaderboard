@@ -628,37 +628,48 @@ def test_code_size(env):
     assert "Size ratio" in client.get("/?by=size", headers=as_user("bob")).text
 
 
-def test_admin_queue_refreshes(env, monkeypatch):
+@pytest.mark.parametrize(("path", "initial", "change"), [
+    ("/admin", "<h3>Workers</h3>", "Warm-up and timed runs 1 of 3"),
+    ("/admin/logs", "<td>Submitted</td>", "<td>Deleted</td>"),
+])
+def test_admin_stream_updates(env, monkeypatch, path, initial, change):
     from aoc_leaderboard.web import app as web_app
 
     _, _, app, client, _ = env
     add_puzzle(client)
     submit(client, "alice", "x", project())
-    page = client.get("/admin", headers=as_user("admin")).text
-    assert 'id="live" hx-sse:connect="/admin/events"' in page
-    assert client.get("/admin/events", headers=as_user("alice")).status_code == 403
+    endpoint = f"{path}/events"
+    page = client.get(path, headers=as_user("admin")).text
+    assert f'hx-sse:connect="{endpoint}"' in page
+    assert client.get(endpoint, headers=as_user("alice")).status_code == 403
 
-    # Change the queue between snapshots, then disable the admin so the stream ends.
-    checks = iter(("initial", "progress", "disabled"))
+    # Change the page data between snapshots, then disable the admin so the stream ends.
+    checks = iter(("initial", "update", "disabled"))
     current_user = web_app.current_user
 
     def checked_user(request, session):
         check = next(checks)
-        if check == "progress":
-            with app.state.sessionmaker.begin() as update:
-                update.scalar(select(Job)).progress = "measured 1/3"
+        if check == "update":
+            if path == "/admin":
+                with app.state.sessionmaker.begin() as update:
+                    update.scalar(select(Job)).progress = "measured 1/3"
+            else:
+                response = client.post("/submissions/1/delete", headers=as_user("alice"), follow_redirects=False)
+                assert response.status_code == 303
         elif check == "disabled":
             with app.state.sessionmaker.begin() as update:
                 update.scalar(select(web_app.User).where(web_app.User.login == "admin")).disabled = True
         return current_user(request, session)
 
     monkeypatch.setattr(web_app, "current_user", checked_user)
-    response = client.get("/admin/events", headers=as_user("admin"))
+    response = client.get(endpoint, headers=as_user("admin"))
     assert response.headers["content-type"].startswith("text/event-stream")
     assert response.headers["x-accel-buffering"] == "no"
     frames = response.text.split("\n\n")
-    assert "<h3>Workers</h3>" in frames[0] and "Warm-up and timed runs 1 of 3" not in frames[0]
-    assert "Warm-up and timed runs 1 of 3" in frames[1]
+    assert initial in frames[0] and change not in frames[0]
+    assert change in frames[1]
+    if path == "/admin/logs":
+        assert initial in frames[1]
     assert 'id="invite"' not in response.text
     assert "event: done" in frames[-2]
 

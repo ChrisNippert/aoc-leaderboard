@@ -499,13 +499,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return render(request, "admin.html", user, puzzles=puzzles, users=users, error=None, new_key=None,
                       **admin_live_context(session))
 
+    def admin_logs_context(session):
+        events = session.scalars(select(SubmissionActivity).order_by(SubmissionActivity.id.desc()).limit(100)).all()
+        return dict(events=events)
+
     @app.get("/admin/logs")
     def admin_logs(request: Request, user: User = Depends(require_admin), session: Session = Depends(get_session)):
-        events = session.scalars(select(SubmissionActivity).order_by(SubmissionActivity.id.desc()).limit(100)).all()
-        return render(request, "admin_logs.html", user, events=events)
+        return render(request, "admin_logs.html", user, **admin_logs_context(session))
 
     @app.get("/admin/events")
     async def admin_events(request: Request):
+        return await stream_admin(request, "_admin_live.html", admin_live_context)
+
+    @app.get("/admin/logs/events")
+    async def admin_log_events(request: Request):
+        return await stream_admin(request, "_admin_log_rows.html", admin_logs_context)
+
+    async def stream_admin(request, template, load_context):
         def snapshot(previous=None):
             with app.state.sessionmaker() as session:
                 try:
@@ -514,7 +524,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if previous is None:
                         raise
                     return None, "<p>Reload this page to sign in again.</p>", False
-                html = render(request, "_admin_live.html", user, **admin_live_context(session)).body.decode()
+                html = render(request, template, user, **load_context(session)).body.decode()
                 return html, html if html != previous else None, True
 
         return await stream_events(snapshot, interval=3)

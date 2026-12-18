@@ -1,0 +1,17 @@
+{% if events %}
+<div class="scroll"><table>
+  <tr><th>Time (UTC)</th><th>Event</th><th>By</th><th>Puzzle</th><th>Submission</th><th>Details</th></tr>
+  {% for event in events %}
+  <tr>
+    <td>{{ event.created_at.strftime("%Y-%m-%d %H:%M:%S") }}</td>
+    <td>{{ event.action }}</td>
+    <td>{{ event.actor or "—" }}</td>
+    <td>{{ event.puzzle_title }}</td>
+    <td>{{ event.owner }} / {{ event.entry_name }} v{{ event.version }} (#{{ event.submission_id }})</td>
+    <td>{{ event.detail or "—" }}</td>
+  </tr>
+  {% endfor %}
+</table></div>
+{% else %}
+<p class="muted">No submission activity has been recorded yet.</p>
+{% endif %}
