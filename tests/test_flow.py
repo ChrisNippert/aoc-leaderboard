@@ -341,12 +341,13 @@ def test_compiled_binaries_rejected(env):
 def test_ignore_patterns(env):
     settings, rs, app, client, api = env
     add_puzzle(client)
-    files = {"submission.toml": 'run = "bin/main"\nignore = ["bin/", "main", "*.o", "data/big"]\n',
+    files = {"submission.toml": 'run = "bin/main"\nignore = ["bin/", "main", "*.o", "data/big", "*.toml"]\n',
              "bin/main": "\x7fELF", "bin/main_pt2": "\x7fELF", "main": "\x7fELF", "sub/x.o": "\x7fELF",
-             "sub/main.cpp": "int main(){}", "data/big": "x", "data/small": "y"}
+             "sub/main.cpp": "int main(){}", "data/big": "x", "data/small": "y", "other.toml": ""}
     assert submit(client, "a", "cpp", project(**files)).status_code == 303
     with app.state.sessionmaker() as session:
         sub = session.scalar(select(Submission))
+        assert sub.run_path == "bin/main"
     stored = sorted(name for name, _ in app.state.storage.list_files(sub.tree_hash))
     assert stored == ["data/small", "prepare.sh", "sub/main.cpp", "submission.toml"]
     # Same tree after ignoring = duplicate, even if the ignored files changed.

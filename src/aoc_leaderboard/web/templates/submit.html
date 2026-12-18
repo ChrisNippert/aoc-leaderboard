@@ -20,6 +20,10 @@
     <div id="selection" hidden>
       <span id="selection-kind" class="tag"></span> <span id="selection-name"></span>
       <button type="button" class="link" id="selection-clear">clear</button>
+      <fieldset id="submission-configs" hidden>
+        <legend>Submission config</legend>
+        <div id="submission-config-options"></div>
+      </fieldset>
       <ul id="selected-files" aria-label="Selected files" hidden></ul>
     </div>
     <div id="folder-summary" class="muted"></div>
@@ -84,6 +88,8 @@ function ignorePatterns(text) {
   if (!form || !zone) return;
   const pickFiles = document.getElementById("pick-files");
   const fileList = document.getElementById("selected-files");
+  const configPicker = document.getElementById("submission-configs");
+  const configOptions = document.getElementById("submission-config-options");
   const summary = document.getElementById("folder-summary"), selection = document.getElementById("selection");
   const kindTag = document.getElementById("selection-kind"), nameText = document.getElementById("selection-name");
   const maxBytes = Number(form.dataset.maxBytes), maxFiles = Number(form.dataset.maxFiles);
@@ -93,7 +99,7 @@ function ignorePatterns(text) {
   // The current choice: what it is, and a promise of the form parts to send (null when it can't be sent).
   let chosen = null;
 
-  function choose(items, isFolder) {
+  function choose(items, isFolder, previousConfig = null) {
     if (!items.length) return clear();
     const kind = isFolder ? "folder" : items.length === 1 && ARCHIVE.test(items[0].path) ? "archive" : "files";
     const top = items[0].path.split("/")[0];
@@ -102,11 +108,13 @@ function ignorePatterns(text) {
                                             : kind === "folder" ? top + "/" : items[0].path;
     selection.hidden = false;
     zone.classList.add("chosen");
-    const choice = {};
-    chosen = choice;
-    choice.parts = kind === "archive" ? checkArchive(items[0].file) : scanFiles(items, kind, (text, bad) => {
-      if (chosen === choice) report(text, bad);
-    });
+    configOptions.replaceChildren();
+    configPicker.hidden = true;
+    if (kind === "archive") {
+      chosen = { parts: checkArchive(items[0].file) };
+    } else {
+      chooseConfig(items, kind, previousConfig);
+    }
     fileList.replaceChildren();
     fileList.hidden = kind !== "files";
     if (kind === "files") {
@@ -120,7 +128,7 @@ function ignorePatterns(text) {
         remove.textContent = "Remove";
         remove.setAttribute("aria-label", `Remove ${path}`);
         remove.addEventListener("click", () => {
-          choose(items.filter((_, position) => position !== index), false);
+          choose(items.filter((_, position) => position !== index), false, chosen.configPath);
           const buttons = fileList.querySelectorAll("button");
           (buttons[index] || buttons[buttons.length - 1] || pickFiles).focus();
         });
@@ -134,6 +142,8 @@ function ignorePatterns(text) {
     pickFiles.value = "";
     fileList.replaceChildren();
     fileList.hidden = true;
+    configOptions.replaceChildren();
+    configPicker.hidden = true;
     selection.hidden = true;
     zone.classList.remove("chosen");
     report("");
@@ -151,8 +161,7 @@ function ignorePatterns(text) {
     report(`Ready to upload ${file.name} (${size(file.size)}). It is unpacked on the server, which skips ignored files.`);
     return [["archive", file, file.name]];
   }
-  async function scanFiles(items, kind, report) {
-    report(`Checking ${plural(items.length, "file")}…`);
+  function projectRoot(items) {
     // The server uses the innermost directory that holds everything as the project root.
     let base = items[0].path.split("/").slice(0, -1);
     for (const { path } of items) {
@@ -161,8 +170,52 @@ function ignorePatterns(text) {
       while (n < base.length && n < dirs.length && base[n] === dirs[n]) n++;
       base = base.slice(0, n);
     }
-    const rel = item => item.path.split("/").slice(base.length).join("/");
-    const toml = items.find(i => rel(i) === "submission.toml");
+    return base.length ? base.join("/") + "/" : "";
+  }
+
+  function chooseConfig(items, kind, previousConfig) {
+    const root = projectRoot(items);
+    const canonical = root + "submission.toml";
+    const configs = items.filter(({ path }) =>
+      path === canonical || /^[^/]+\.submission\.toml$/.test(path.slice(root.length)));
+    const candidates = new Set(configs);
+    const selected = configs.find(item => item.path === previousConfig)
+      ?? configs.find(item => item.path === canonical)
+      ?? (configs.length === 1 ? configs[0] : null);
+
+    function scan(config) {
+      const choice = { configPath: config?.path };
+      chosen = choice;
+      if (!config && configs.length > 1) {
+        report("Choose which config to use for this submission.", true);
+        choice.parts = null;
+        return;
+      }
+      const project = items.filter(item => item === config || !candidates.has(item));
+      choice.parts = scanFiles(project, kind, root, config, (text, bad) => {
+        if (chosen === choice) report(text, bad);
+      });
+    }
+
+    configPicker.hidden = configs.length === 0 || (configs.length === 1 && selected.path === canonical);
+    if (!configPicker.hidden) {
+      for (const item of configs) {
+        const label = document.createElement("label");
+        const radio = document.createElement("input");
+        radio.type = "radio";
+        radio.name = "config-choice";
+        radio.checked = item === selected;
+        radio.addEventListener("change", () => scan(item));
+        label.append(radio, " ", item.path.slice(root.length));
+        configOptions.append(label);
+      }
+    }
+    scan(selected);
+  }
+
+  async function scanFiles(items, kind, root, toml, report) {
+    report(`Checking ${plural(items.length, "file")}…`);
+    const rel = item => item === toml ? "submission.toml" : item.path.slice(root.length);
     let patterns = [];
     if (toml) {
       try { patterns = ignorePatterns(await toml.file.text()); } catch { patterns = []; }
@@ -170,7 +223,7 @@ function ignorePatterns(text) {
     const kept = [];
     let skippedCount = 0, skippedBytes = 0, keptBytes = 0;
     for (const item of items) {
-      if (skipped(rel(item), patterns)) { skippedCount++; skippedBytes += item.file.size; }
+      if (item !== toml && skipped(rel(item), patterns)) { skippedCount++; skippedBytes += item.file.size; }
       else { kept.push(item); keptBytes += item.file.size; }
     }
     const left = skippedCount ? `, leaving out ${plural(skippedCount, "ignored file")} (${size(skippedBytes)})` : "";
@@ -193,7 +246,7 @@ function ignorePatterns(text) {
       return null;
     }
     report(`Ready to upload ${plural(kept.length, "file")} (${size(keptBytes)})${left}.${where}${archives}`);
-    return kept.map(i => ["folder", i.file, i.path]);
+    return kept.map(i => ["folder", i.file, root + rel(i)]);
   }
 
   // Dropped folders are walked here; built-in ignored directories (node_modules, target, …) are not entered.
@@ -258,6 +311,7 @@ function ignorePatterns(text) {
     if (!parts || chosen !== choice) return;
     const data = new FormData(form);
     data.delete("folder");
+    data.delete("config-choice");
     for (const [field, file, name] of parts) data.append(field, file, name);
     const button = form.querySelector("button[type=submit]");
     button.disabled = true;
@@ -282,6 +336,7 @@ function ignorePatterns(text) {
     <li><code>prepare</code>: how to build, run with Bash as root in an offline VM from a writable copy of your project. Either a script in the project (default <code>prepare.sh</code>) or a command such as <code>make main</code>. Build in place; system packages it installs carry over into the timed runs.</li>
     <li><code>run</code>: what to time (default <code>run</code>). A path such as <code>bin/main</code>, or a path with arguments such as <code>build/day2 4</code> or <code>./main 4</code>, is executed directly. Anything that needs a shell, such as <code>python3 sol.py</code>, runs through a shell from your project directory. It reads the puzzle input on stdin and prints one line.</li>
     <li>Optional <code>submission.toml</code>: <code>prepare = "make main"</code>, <code>run = "bin/main"</code>, <code>language = "C++"</code>, <code>apt = ["clang", "lld", "make"]</code>, <code>ignore = ["bin/"]</code>.</li>
+    <li>For folder or loose-file uploads, put configs such as <code>rust.submission.toml</code> and <code>c.submission.toml</code> at the project root. The selected config is uploaded as <code>submission.toml</code>. Archives use <code>submission.toml</code> directly.</li>
     <li><code>category</code> discloses how the code was written: <code>"human"</code> (the default), <code>"ai-assisted"</code> (you wrote it with AI help such as completions, chat or review) or <code>"ai"</code> (an AI wrote most of it). Boards can be filtered by category and by language.</li>
     <li><code>source</code>: the files that make up your solution, for code-size ranking, e.g. <code>source = ["main_best.cpp"]</code> (paths or patterns such as <code>"src/*.rs"</code>). Without it, every source file in your language counts.</li>
     <li><code>apt</code> packages (and their dependencies) are downloaded and installed before your build script runs. Lockfile dependencies (Cargo.lock, package-lock.json, packages.lock.json, hashed requirements.txt) are fetched too, into the directory given as <code>$2</code>.</li>

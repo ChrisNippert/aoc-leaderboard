@@ -154,7 +154,7 @@ def _ignored(relative: str, is_dir: bool, patterns: list[str]) -> bool:
 
 
 def apply_ignore(root: Path, patterns: list[str]) -> list[str]:
-    """Delete paths matching gitignore-style patterns. Returns what was removed."""
+    """Delete ignored paths while retaining the root submission config. Return removed paths."""
     removed = []
     for directory, dirnames, filenames in os.walk(root, topdown=True):
         base = Path(directory)
@@ -166,7 +166,7 @@ def apply_ignore(root: Path, patterns: list[str]) -> list[str]:
                 removed.append(relative + "/")
         for name in filenames:
             relative = (base / name).relative_to(root).as_posix()
-            if _ignored(relative, False, patterns):
+            if relative != "submission.toml" and _ignored(relative, False, patterns):
                 (base / name).unlink()
                 removed.append(relative)
     return removed
