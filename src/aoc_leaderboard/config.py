@@ -83,7 +83,7 @@ class RunnerSettings:
     cache_dir: Path = Path("runner-data/cache")
     # Wall-clock limit for one whole bench invocation (fetch + prepare + all trials).
     job_timeout_seconds: int = 3600
-    poll_seconds: float = 5.0
+    poll_seconds: float = 2.0
 
 
 def load_runner_settings(path: str | os.PathLike | None = None) -> RunnerSettings:
