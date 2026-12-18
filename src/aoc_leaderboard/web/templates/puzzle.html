@@ -2,6 +2,7 @@
 {% block title %}{{ puzzle.title }}{% endblock %}
 {% block content %}
 <h2>{{ puzzle.title }}{% if puzzle.subtitle %} <span class="muted">{{ puzzle.subtitle }}</span>{% endif %}</h2>
+{% if puzzle.description %}<p style="white-space: pre-wrap">{{ puzzle.description|puzzle_description }}</p>{% endif %}
 {% if puzzle.anonymous %}<p class="muted">Anonymous board: other participants' names are hidden.</p>{% endif %}
 <p>
   {% set keep = ("&language=" ~ (only.language|urlencode) if only.language else "") ~ ("&category=" ~ only.category if only.category else "") ~ ("&by=" ~ by if by != "time" else "") %}

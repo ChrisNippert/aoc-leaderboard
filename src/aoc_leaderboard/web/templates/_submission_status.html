@@ -55,6 +55,9 @@
   {% endif %}
   <div class="muted">Language: {{ submission.language or "?" }} · category: {{ categories.get(submission.category, submission.category) }} · build <code>{{ submission.prepare_script }}</code> · run <code>{{ submission.run_path }}</code> · tree {{ submission.tree_hash[:12] }}</div>
   <div style="margin-top:8px">
+  {% if not busy and ((result and result.status != "ok") or (job and job.state == "failed")) %}
+  <a class="button" href="/submit?puzzle={{ entry.puzzle_id }}{% if user.id == entry.user_id %}&amp;entry={{ entry.name|urlencode }}{% endif %}">Submit again</a>
+  {% endif %}
   {% if user.is_admin %}
   <form method="post" action="/admin/submissions/{{ submission.id }}/rerun" class="inline"><button>Rerun</button></form>
   {% endif %}

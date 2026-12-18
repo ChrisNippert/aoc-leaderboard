@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import re
 from time import monotonic
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -7,6 +8,7 @@ from urllib.parse import quote, urlsplit
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
+from markupsafe import Markup, escape
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -80,6 +82,22 @@ def fmt_kib(value) -> str:
 
 
 templates.env.filters["kib"] = fmt_kib
+
+DESCRIPTION_LINK = re.compile(r"\[([^\]\r\n]+)\]\((https?://[^\s()]+)\)", re.IGNORECASE)
+
+
+def puzzle_description(text: str) -> Markup:
+    parts = []
+    end = 0
+    for link in DESCRIPTION_LINK.finditer(text):
+        label, url = link.groups()
+        parts.extend((escape(text[end:link.start()]), Markup('<a href="{}">{}</a>').format(url, label)))
+        end = link.end()
+    parts.append(escape(text[end:]))
+    return Markup("").join(parts)
+
+
+templates.env.filters["puzzle_description"] = puzzle_description
 
 
 def board_filter(language: str, category: str) -> boards.Filter:
@@ -538,6 +556,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         form = await request.form()
         puzzle = Puzzle(title=check_title(session, str(form.get("title") or "").strip()),
                         subtitle=str(form.get("subtitle") or "").strip()[:200] or None,
+                        description=str(form.get("description") or "").strip() or None,
                         anonymous=form.get("anonymous") == "1")
         session.add(puzzle)
         data, expected = await uploaded(form, "input"), await read_answer(form)
@@ -571,6 +590,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             puzzle.title = check_title(session, str(form.get("title") or "").strip(), puzzle)
         if "subtitle" in form:
             puzzle.subtitle = str(form.get("subtitle") or "").strip()[:200] or None
+        if "description" in form:
+            puzzle.description = str(form.get("description") or "").strip() or None
         if "anonymous" in form:
             puzzle.anonymous = form.get("anonymous") == "1"
         data, expected = await uploaded(form, "input"), await read_answer(form)

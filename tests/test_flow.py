@@ -230,6 +230,24 @@ def test_admin_puzzle_titles(env):
     assert client.post("/admin/puzzles/1", headers=admin, data={"title": "2-1"}).status_code == 409
 
 
+def test_puzzle_description_links(env):
+    _, _, _, client, _ = env
+    admin = as_user("admin")
+    description = 'Read [the puzzle](https://example.com/puzzle?a=1&b=2) <b>first</b>.'
+    created = client.post("/admin/puzzles", headers=admin,
+                          data={"title": "1-1", "description": description}, follow_redirects=False)
+    assert created.status_code == 303
+    board = client.get("/puzzles/1", headers=as_user("alice")).text
+    assert '<a href="https://example.com/puzzle?a=1&amp;b=2">the puzzle</a>' in board
+    assert "&lt;b&gt;first&lt;/b&gt;" in board
+    client.post(created.headers["location"], headers=admin, data={"description": "[unsafe](javascript:alert)"})
+    board = client.get("/puzzles/1", headers=as_user("alice")).text
+    assert "[unsafe](javascript:alert)" in board
+    assert 'href="javascript:' not in board
+    client.post(created.headers["location"], headers=admin, data={"description": ""})
+    assert "[unsafe]" not in client.get("/puzzles/1", headers=as_user("alice")).text
+
+
 def test_edit_input_makes_old_results_stale_until_rerun(env):
     settings, rs, app, client, api = env
     add_puzzle(client)
@@ -452,7 +470,10 @@ def test_live_progress(env):
     assert "data:     No result yet." in response.text
     assert "Source is private." in response.text
     assert response.text.endswith("event: done\ndata: complete\n\n")
-    assert "hx-sse:connect" not in client.get("/submissions/1", headers=as_user("alice")).text
+    page = client.get("/submissions/1", headers=as_user("alice")).text
+    assert "hx-sse:connect" not in page
+    assert 'href="/submit?puzzle=1&amp;entry=x">Submit again</a>' in page
+    assert 'href="/submit?puzzle=1">Submit again</a>' in response.text
 
 
 def test_runner_forwards_bench_progress(tmp_path):

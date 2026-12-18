@@ -8,6 +8,8 @@
   <strong>Details</strong>
   <label>Title <input type="text" name="title" value="{{ puzzle.title }}" maxlength="100" required></label>
   <label>Subtitle <input type="text" name="subtitle" value="{{ puzzle.subtitle or '' }}" maxlength="200"></label>
+  <label>Description (optional) <textarea name="description" rows="4">{{ puzzle.description or '' }}</textarea></label>
+  <div class="muted">Use [link text](https://example.com) to add a link.</div>
   <label>Names on the board
     <select name="anonymous">
       <option value="0" {% if not puzzle.anonymous %}selected{% endif %}>shown</option>
