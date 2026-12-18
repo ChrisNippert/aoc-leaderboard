@@ -3,27 +3,27 @@
 {% block content %}
 {% set p = profile %}
 <h2>{{ member.display_name or member.login }}{% if member.display_name %} <span class="muted">{{ member.login }}</span>{% endif %}
-  <span class="tag {{ '' if member.profile_public else 'muted-tag' }}">{{ "public" if member.profile_public else "private" }}</span></h2>
+  <span class="muted">· {{ "public" if member.profile_public else "private" }} profile</span></h2>
 
 {% if own %}
 <form method="post" action="/me/profile" class="card">
   {% if member.profile_public %}
   Your profile is <strong>public</strong>: anyone signed in can open it by clicking your name.
-  <input type="hidden" name="public" value="0"><button class="button secondary">Make private</button>
+  <input type="hidden" name="public" value="0"><button class="link">make private</button>
   {% else %}
   Your profile is <strong>private</strong>: only you and admins can see it.
-  <input type="hidden" name="public" value="1"><button>Make public</button>
+  <input type="hidden" name="public" value="1"><button class="link">make public</button>
   {% endif %}
   <div class="muted">It shows your personal bests, ranks and stats, never your source code. Puzzles with anonymous
     boards are left out for everyone but you and admins.</div>
 </form>
 {% endif %}
 
-<div class="tiles">
-  <div class="tile"><div class="big">{{ p.solved }}</div><div class="muted">puzzle{{ "s" if p.solved != 1 }} solved{% if p.puzzles|length > p.solved %} of {{ p.puzzles|length }} tried{% endif %}</div></div>
-  <div class="tile"><div class="big">{{ p.versions }}</div><div class="muted">version{{ "s" if p.versions != 1 }} submitted{% if p.pass_rate is not none %}, {{ "%.0f"|format(p.pass_rate * 100) }}% passed{% endif %}</div></div>
-  <div class="tile"><div class="big">{{ p.wins }}</div><div class="muted">first place{{ "s" if p.wins != 1 }} by time{% if p.podiums %} · {{ p.podiums }} in the top 3{% endif %}</div></div>
-  {% if p.standing %}<div class="tile"><div class="big">#{{ p.standing[0] }}</div><div class="muted">overall, of {{ p.standing[1] }}</div></div>{% endif %}
+<div class="card">
+  {{ p.solved }} puzzle{{ "s" if p.solved != 1 }} solved{% if p.puzzles|length > p.solved %} of {{ p.puzzles|length }} tried{% endif %}
+  · {{ p.versions }} version{{ "s" if p.versions != 1 }} submitted{% if p.pass_rate is not none %} ({{ "%.0f"|format(p.pass_rate * 100) }}% passed){% endif %}
+  · {{ p.wins }} first place{{ "s" if p.wins != 1 }} by time{% if p.podiums %}, {{ p.podiums }} in the top 3{% endif %}
+  {% if p.standing %}· #{{ p.standing[0] }} of {{ p.standing[1] }} overall{% endif %}
 </div>
 
 <h3>Personal bests</h3>
@@ -32,7 +32,7 @@
   <tr><th>Puzzle</th><th class="num">Time</th><th class="num">Rank</th><th class="num">Peak RAM</th><th class="num">Rank</th>
       <th class="num">Code</th><th class="num">Rank</th><th class="num" title="first passing version ÷ personal best">Improved</th>
       <th class="num">Versions</th><th>Best version</th></tr>
-  {% macro rank(r) %}{% if r %}<span class="{{ 'ok' if r[0] == 1 else '' }}">{{ r[0] }}</span><span class="muted">/{{ r[1] }}</span>{% else %}<span class="muted">–</span>{% endif %}{% endmacro %}
+  {% macro rank(r) %}{% if r %}{{ r[0] }}<span class="muted">/{{ r[1] }}</span>{% else %}<span class="muted">–</span>{% endif %}{% endmacro %}
   {% for s in p.puzzles %}{% set b = s.best %}
   <tr>
     <td><a href="/puzzles/{{ s.puzzle.id }}">{{ s.puzzle.title }}</a>{% if s.puzzle.anonymous %} <span class="muted">(anonymous)</span>{% endif %}</td>
@@ -53,20 +53,13 @@
 {% endif %}
 
 {% if p.versions %}
-<div class="breakdowns">
-  <div>
-    <h3>Languages</h3>
-    {% for name, count in p.languages %}
-    <div class="bar-row"><span>{{ name }}</span><span class="bar"><span style="width: {{ (count / p.versions * 100)|round(1) }}%"></span></span><span class="muted num">{{ count }}</span></div>
-    {% endfor %}
-  </div>
-  <div>
-    <h3>How it was written</h3>
-    {% for key, count in p.categories %}
-    <div class="bar-row"><span>{{ categories.get(key, key) }}</span><span class="bar"><span style="width: {{ (count / p.versions * 100)|round(1) }}%"></span></span><span class="muted num">{{ count }}</span></div>
-    {% endfor %}
-  </div>
-</div>
+<h3>Languages and categories</h3>
+<div class="scroll"><table>
+  <tr><th>Language</th><th class="num">Versions</th></tr>
+  {% for name, count in p.languages %}<tr><td>{{ name }}</td><td class="num">{{ count }}</td></tr>{% endfor %}
+  <tr><th>Written by</th><th class="num">Versions</th></tr>
+  {% for key, count in p.categories %}<tr><td>{{ categories.get(key, key) }}</td><td class="num">{{ count }}</td></tr>{% endfor %}
+</table></div>
 
 <h3>Recent versions</h3>
 <div class="scroll"><table>

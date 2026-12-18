@@ -856,7 +856,7 @@ def test_profiles_are_private_until_made_public(env):
     drain(rs, api)
     assert client.get("/users/alice", headers=as_user("bob")).status_code == 404
     own = client.get("/users/alice", headers=as_user("alice")).text
-    assert "Make public" in own and "Personal bests" in own and "1.83× faster" in own
+    assert "make public" in own and "Personal bests" in own and "1.83× faster" in own
     assert "first place" in own and "Python" not in own
     assert client.get("/users/alice", headers=as_user("admin")).status_code == 200
     board = client.get("/puzzles/1", headers=as_user("bob")).text
