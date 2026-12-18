@@ -277,7 +277,7 @@ function ignorePatterns(text) {
   });
   document.getElementById("selection-clear").addEventListener("click", clear);
   zone.addEventListener("click", event => {
-    if (!event.target.closest("#project-picker, button, #selection")) pickFiles.click();
+    if (!event.target.closest("label, input, button")) pickFiles.click();
   });
   for (const type of ["dragenter", "dragover"]) {
     zone.addEventListener(type, event => { event.preventDefault(); zone.classList.add("dragging"); });
