@@ -4,13 +4,20 @@
 <h2>My entries</h2>
 <p class="muted">Your <a href="/users/{{ user.login|urlencode }}">profile</a> is {{ "public" if user.profile_public else "private" }}{% if not user.profile_public %}; make it public there so others can open it from your name{% endif %}.</p>
 {% if entries %}
+{% set statuses = {'ok': 'Completed', 'held': 'Queued (held)', 'queued': 'Queued', 'running': 'Running',
+                   'pending': 'Submitted', 'stale': 'Stale', 'incomplete': 'Incomplete', 'failed': 'Failed'} %}
 <div class="scroll"><table>
-  <tr><th>Puzzle</th><th>Entry</th><th class="num">Versions</th><th class="num">Best</th><th>Source</th></tr>
+  <tr><th>Puzzle</th><th>Entry</th><th>Versions</th><th class="num">Best</th><th>Source</th></tr>
   {% for e in entries %}
   <tr>
     <td><a href="/puzzles/{{ e.puzzle.id }}">{{ e.puzzle.title }}</a></td>
     <td><a href="/entries/{{ e.id }}">{{ e.name }}</a></td>
-    <td class="num">{{ e.submissions|length }}</td>
+    <td>{% for submission, status in versions[e.id] %}
+      <div><a href="/submissions/{{ submission.id }}">v{{ submission.version }}</a>
+        <span class="{{ 'ok' if status == 'ok' else 'muted' if status in ('held', 'queued', 'running', 'pending', 'stale', 'incomplete') else 'bad' }}">
+          {{ statuses.get(status, "Failed (" ~ (status|replace("_", " ")) ~ ")") }}
+        </span></div>
+    {% endfor %}</td>
     <td class="num">{{ fmt_score(best[e.id], "time", e.puzzle.timed_inputs|length > 1) }}</td>
     <td>{{ "public" if e.source_public else "private" }}</td>
   </tr>

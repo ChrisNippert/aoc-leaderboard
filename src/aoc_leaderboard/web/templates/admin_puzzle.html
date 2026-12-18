@@ -48,7 +48,6 @@
     {% else %}<p class="bad">The input file is missing.</p>{% endif %}
     <details><summary>Edit</summary>
       <div class="limits">
-        <label>Name <input type="text" name="name" value="{{ row.name or '' }}" maxlength="40" placeholder="e.g. small"></label>
         <label>Role <select name="kind">
           <option value="official" {% if row.timed %}selected{% endif %}>timed</option>
           <option value="generality" {% if not row.timed %}selected{% endif %}>check only</option></select></label>
@@ -61,6 +60,14 @@
       <p><button>Save input</button></p>
     </details>
   </form>
+  <details>
+    <summary>Rename input</summary>
+    <form method="post" action="/admin/puzzles/{{ puzzle.id }}/inputs/{{ row.id }}">
+      <label>Input name <input type="text" name="name" value="{{ row.name or '' }}" maxlength="40" placeholder="e.g. small"></label>
+      <p class="muted">Renaming keeps existing results and rankings.</p>
+      <button>Save name</button>
+    </form>
+  </details>
   <div class="input-actions">
     <form method="post" action="/admin/puzzles/{{ puzzle.id }}/inputs/{{ row.id }}/rerun" class="inline"
           onsubmit="return confirm('Run every version of {{ puzzle.title }} on {{ row.label }} again?')">

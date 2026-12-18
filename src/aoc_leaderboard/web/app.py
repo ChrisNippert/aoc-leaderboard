@@ -544,12 +544,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/me")
     def my_entries(request: Request, user: User = Depends(current_user), session: Session = Depends(get_session)):
+        def version_status(submission, outcome):
+            job = active_job(submission)
+            if job is not None and job.state in BUSY_STATES:
+                return job.state
+            latest_by_input = {j.input_id: j for j in sorted(submission.jobs, key=lambda j: j.id)}
+            if any(j.state == "failed" for j in latest_by_input.values()):
+                return "failed"
+            return outcome
+
         entries = session.scalars(select(Entry).where(Entry.user_id == user.id)
                                   .join(Puzzle).order_by(Entry.name)).all()
         entries = sorted(entries, key=lambda e: e.puzzle.sort_key)
+        histories = {entry.id: boards.pb_history(entry, settings.runs) for entry in entries}
         return render(request, "me.html", user, entries=entries,
-                      best={e.id: min((s for _, s, _, _ in boards.pb_history(e, settings.runs) if s),
-                                      key=lambda s: s.mean_ns, default=None) for e in entries})
+                      best={entry_id: min((score for _, score, _, _ in history if score),
+                                          key=lambda score: score.mean_ns, default=None)
+                            for entry_id, history in histories.items()},
+                      versions={entry_id: [(submission, version_status(submission, status))
+                                           for submission, _, _, status in reversed(history)]
+                                for entry_id, history in histories.items()})
 
     # --- admin ---
 

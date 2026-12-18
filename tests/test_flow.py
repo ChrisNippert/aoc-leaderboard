@@ -851,7 +851,7 @@ def test_puzzle_limits_reach_the_worker(env):
     assert "alice" in page
 
 
-def test_new_puzzle_page_and_deleting_an_input(env):
+def test_create_puzzle_rename_and_delete_input(env):
     from aoc_leaderboard.models import Job, Puzzle, PuzzleInput
 
     settings, rs, app, client, api = env
@@ -868,13 +868,49 @@ def test_new_puzzle_page_and_deleting_an_input(env):
     with app.state.sessionmaker() as session:
         puzzle = session.get(Puzzle, 1)
         assert puzzle.runs == 5 and puzzle.warmup is None and [i.label for i in puzzle.inputs] == ["small", "large"]
-        large = puzzle.inputs[1].id
+        original = puzzle.inputs[1]
+        large = original.id
+        digests = (original.input_sha256, original.expected_sha256)
+        results = session.execute(select(Job.id, Result.id).join(Result).order_by(Job.id)).all()
+        assert len(results) == 2
+    page = client.get("/admin/puzzles/1", headers=as_user("admin")).text
+    assert "<summary>Rename input</summary>" in page and "Save name" in page
+    rename = client.post(f"/admin/puzzles/1/inputs/{large}", headers=as_user("admin"),
+                         data={"name": "large sample"}, follow_redirects=False)
+    assert rename.status_code == 303
+    with app.state.sessionmaker() as session:
+        renamed = session.get(PuzzleInput, large)
+        assert renamed.label == "large sample"
+        assert (renamed.input_sha256, renamed.expected_sha256) == digests
         assert session.query(Job).count() == 2
+        assert session.execute(select(Job.id, Result.id).join(Result).order_by(Job.id)).all() == results
+    board = client.get(f"/puzzles/1?input={large}", headers=as_user("bob")).text
+    assert "large sample" in board and "alice" in board
     r = client.post(f"/admin/puzzles/1/inputs/{large}/delete", headers=as_user("admin"), follow_redirects=False)
     assert r.status_code == 303
     with app.state.sessionmaker() as session:
         assert session.get(PuzzleInput, large) is None and session.query(Job).count() == 1
     assert "alice" in client.get("/puzzles/1", headers=as_user("bob")).text  # still ranked on the input left
+
+
+def test_my_entries_lists_completed_failed_and_queued_versions(env):
+    _, rs, _, client, api = env
+    add_puzzle(client)
+    assert submit(client, "alice", "solution", project()).status_code == 303
+    assert submit(client, "alice", "solution", project(mode="prepare-fail")).status_code == 303
+    assert submit(client, "alice", "solution", project(mode="wrong")).status_code == 303
+    drain(rs, api)
+    assert submit(client, "alice", "solution", project(speed="200")).status_code == 303
+    assert submit(client, "alice", "solution", project(speed="300")).status_code == 303
+    auth = {"X-Worker": "home", "Authorization": f"Bearer {TOKEN}"}
+    assert api.post("/v1/claim", headers=auth).json()["job_id"] == 4
+    assert submit(client, "bob", "other", project()).status_code == 303
+
+    page = client.get("/me", headers=as_user("alice")).text
+    for version, label in enumerate(("Completed", "Failed", "Failed (wrong output)", "Running", "Queued"), 1):
+        row = page.split(f'href="/submissions/{version}">v{version}</a>', 1)[1].split("</div>", 1)[0]
+        assert label in row
+    assert "/submissions/6" not in page
 
 
 def test_profiles_are_private_until_made_public(env):
