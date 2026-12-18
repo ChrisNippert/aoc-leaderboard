@@ -1,14 +1,6 @@
 <div class="card">
   {% if busy %}
-    {% if job.state == "running" %}
-    Job #{{ job.id }}{% if outcomes|length > 1 %} (input <strong>{{ job.input.label }}</strong>){% endif %} on <strong>{{ job.worker }}</strong>: <strong>{{ job.progress|progress or "running" }}</strong>{% if jobs_left > 1 %} <span class="muted">· {{ jobs_left - 1 }} more input{{ "s" if jobs_left > 2 }} to go</span>{% endif %}
-    <ol class="steps">
-      {% for label, state in progress_steps(job.progress) %}<li class="{{ state }}">{{ label }}</li>{% endfor %}
-    </ol>
-    {% else %}
-    Job #{{ job.id }}{% if outcomes|length > 1 %} (input <strong>{{ job.input.label }}</strong>){% endif %} is <strong>{{ job.state }}</strong>{% if job.state == "held" %} (you have other jobs waiting){% endif %}{% if jobs_left > 1 %} · {{ jobs_left }} inputs to go{% endif %}.
-    {% endif %}
-    <div class="muted">Updates appear automatically.</div>
+    <div id="submission-progress" aria-live="polite">{% include "_submission_progress.html" %}</div>
   {% elif result %}
     Status: <strong class="{{ 'ok' if status == 'ok' else 'muted' if status in ('pending', 'stale') else 'bad' }}">{{ status }}</strong>
     {% if score %} · mean <strong>{{ score.mean_ns|ns }}</strong> · σ {{ score.stdev_ns|ns }} · n = {{ score.n }}{% endif %}
@@ -118,8 +110,4 @@
   <ul>{% for name, size in files %}<li><a href="/submissions/{{ submission.id }}/source/{{ name }}">{{ name }}</a> <span class="muted">{{ size }} B</span></li>{% endfor %}</ul>
 {% else %}
   <p class="muted">Source is private.</p>
-{% endif %}
-
-{% if result and result.report and user.is_admin %}
-<details><summary>Raw report (admin)</summary><pre>{{ result.report|tojson(indent=2) }}</pre></details>
 {% endif %}

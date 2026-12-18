@@ -1,20 +1,22 @@
 {# Board filters. Expects only (boards.Filter), by (metric), languages, and optionally view. #}
-<form method="get" class="filters">
+<form method="get" class="filters" hx-get="{{ request.url.path }}"
+      hx-trigger="change, submit" hx-select="#leaderboard" hx-target="#leaderboard" hx-swap="outerHTML"
+      hx-push-url="true" hx-sync="this:replace">
   {% if view %}<input type="hidden" name="view" value="{{ view }}">{% endif %}
   {% if tab %}<input type="hidden" name="input" value="{{ tab.id }}">{% endif %}
   <label>Rank by
-    <select name="by" onchange="this.form.submit()">
+    <select id="filter-by" name="by">
       {% for key, label in metrics.items() %}<option value="{{ key }}" {% if by == key %}selected{% endif %}>{{ label }}</option>{% endfor %}
     </select></label>
   <label>Language
-    <select name="language" onchange="this.form.submit()">
+    <select id="filter-language" name="language">
       <option value="">all</option>
       {% for l in languages %}<option value="{{ l }}" {% if only.language|lower == l|lower %}selected{% endif %}>{{ l }}</option>{% endfor %}
     </select></label>
   <label>Category
-    <select name="category" onchange="this.form.submit()">
-      <option value="all" {% if not only.category %}selected{% endif %}>all</option>
+    <select id="filter-category" name="category">
       {% for key, label in categories.items() %}<option value="{{ key }}" {% if only.category == key %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      <option value="all" {% if not only.category %}selected{% endif %}>all</option>
     </select></label>
   <noscript><button>Filter</button></noscript>
   {% if only.language or only.category != default_category or by != "time" %}<a href="?category={{ default_category }}{% if view %}&view={{ view }}{% endif %}{% if tab %}&input={{ tab.id }}{% endif %}">reset filters</a>

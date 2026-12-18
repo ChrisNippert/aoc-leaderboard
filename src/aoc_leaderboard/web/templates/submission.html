@@ -11,4 +11,10 @@
      hx-target="#submission-status"></div>
 {% endif %}
 <div id="submission-status">{% include "_submission_status.html" %}</div>
+{% if user.is_admin %}
+<details id="submission-report">
+  <summary>Raw report (admin)</summary>
+  <div id="submission-report-content">{% include "_submission_report.html" %}</div>
+</details>
+{% endif %}
 {% endblock %}

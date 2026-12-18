@@ -464,7 +464,8 @@ def test_deleting_a_running_job_stops_the_worker(env):
     assert api.post(f"/v1/jobs/{job['job_id']}/result", headers=auth, json={"status": "ok"}).status_code == 409
 
 
-def test_live_progress(env):
+def test_live_progress(env, monkeypatch):
+    from aoc_leaderboard.web import app as web_app
     from aoc_leaderboard.web.app import progress_label, progress_steps
 
     settings, rs, app, client, api = env
@@ -482,10 +483,34 @@ def test_live_progress(env):
     assert progress_label("prepare") == "Building"
     assert [s for _, s in progress_steps("prepare")][:5] == ["done", "done", "done", "current", "todo"]
 
+    stream_events = web_app.stream_events
+    updates = iter((None, "uploading", "failed"))
+
+    async def stream_with_updates(snapshot, interval):
+        def advance(previous=None):
+            update = next(updates)
+            if update is not None:
+                with app.state.sessionmaker.begin() as session:
+                    row = session.get(Job, job["job_id"])
+                    if update == "failed":
+                        row.state = update
+                    else:
+                        row.progress = update
+            return snapshot(previous)
+
+        return await stream_events(advance, interval=0)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(web_app, "stream_events", stream_with_updates)
+        response = client.get("/submissions/1/events", headers=as_user("admin"))
+    initial, progress, finished, *_ = response.text.split("\n\n")
+    assert '<hx-partial hx-target="#submission-report-content">' in initial
+    assert progress.startswith('data: <hx-partial hx-target="#submission-progress">')
+    assert "Uploading results" in progress and "Worker log" not in progress and "Source" not in progress
+    assert "No result yet." in finished
+    assert '<hx-partial hx-target="#submission-report-content">' in finished
+
     # A connection made after the job finishes still gets the final state.
-    with app.state.sessionmaker() as session:
-        session.get(Job, job["job_id"]).state = "failed"
-        session.commit()
     response = client.get("/submissions/1/events", headers=as_user("bob"))
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
@@ -575,6 +600,11 @@ def test_category_and_language_filters(env):
         assert not boards.Filter(language="C++").matches(alice)
     page = client.get("/puzzles/1?category=ai&language=Rust", headers=as_user("bob")).text
     assert 'value="ai" selected' in page and "Ranks are among the shown submissions only" in page
+    assert page.index('value="human"') < page.index('value="ai-assisted"') < page.index('value="all"')
+    assert 'hx-get="/puzzles/1"' in page and 'hx-select="#leaderboard"' in page
+    assert 'hx-trigger="change, submit"' in page and 'hx-push-url="true"' in page
+    index = client.get("/?category=human", headers=as_user("bob")).text
+    assert 'hx-get="/"' in index and 'id="leaderboard"' in index
     assert client.get("/?category=nonsense", headers=as_user("bob")).status_code == 200
 
 

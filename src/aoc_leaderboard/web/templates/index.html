@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
 <h2>Puzzles</h2>
+<div id="leaderboard">
 {% if puzzles %}
 {% include "_filters.html" %}
 <div class="scroll"><table>
@@ -33,4 +34,5 @@
   {% endfor %}
 </table></div>
 {% endif %}
+</div>
 {% endblock %}

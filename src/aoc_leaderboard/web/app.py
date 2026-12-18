@@ -426,8 +426,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         user = current_user(request, session)
                     except (LoginRequired, HTTPException):
                         return None, "<p>Reload this page to sign in again.</p>", False
+                waiting = [j for j in submission.jobs if j.state in BUSY_STATES]
+                if waiting and previous is not None:
+                    finished = [(job_id, status) for job_id, status, _, _ in state if status not in BUSY_STATES]
+                    previous_finished = [(job_id, status) for job_id, status, _, _ in previous
+                                         if status not in BUSY_STATES]
+                    if finished == previous_finished:
+                        progress = render(request, "_submission_progress.html", user, submission=submission,
+                                          job=active_job(submission), jobs_left=len(waiting)).body.decode()
+                        return state, f'<hx-partial hx-target="#submission-progress">{progress}</hx-partial>', True
                 context = submission_context(session, submission, user)
                 html = render(request, "_submission_status.html", user, **context).body.decode()
+                if user.is_admin:
+                    report = render(request, "_submission_report.html", user, **context).body.decode()
+                    html += f'<hx-partial hx-target="#submission-report-content">{report}</hx-partial>'
                 return state, html, context["busy"]
 
         return await stream_events(snapshot, interval=1)

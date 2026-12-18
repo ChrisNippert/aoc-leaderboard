@@ -1,0 +1,5 @@
+<div>
+{% if result and result.report and user.is_admin %}
+<pre>{{ result.report|tojson(indent=2) }}</pre>
+{% endif %}
+</div>
