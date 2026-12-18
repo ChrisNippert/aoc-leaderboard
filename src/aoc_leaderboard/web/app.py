@@ -72,6 +72,7 @@ templates.env.globals["progress_steps"] = progress_steps
 # The submit page skips these in folder uploads before sending, as the server would.
 templates.env.globals["ignored_dirs"] = sorted(IGNORED_DIRS)
 templates.env.globals["categories"] = CATEGORIES
+templates.env.globals["default_category"] = "human"
 templates.env.globals["metrics"] = boards.METRICS
 
 
@@ -115,8 +116,12 @@ def puzzle_description(text: str) -> Markup:
 templates.env.filters["puzzle_description"] = puzzle_description
 
 
+# Boards show human-written entries unless the viewer picks another category or "all".
+DEFAULT_CATEGORY = "human"
+
+
 def board_filter(language: str, category: str) -> boards.Filter:
-    """Filter from query parameters, ignoring values that can't match anything."""
+    """Filter from query parameters, ignoring values that can't match anything ("all" matches all)."""
     return boards.Filter(language=language.strip()[:50], category=category if category in CATEGORIES else "")
 
 
@@ -233,7 +238,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True}
 
     @app.get("/")
-    def index(request: Request, language: str = "", category: str = "", by: str = "time",
+    def index(request: Request, language: str = "", category: str = DEFAULT_CATEGORY, by: str = "time",
               user: User = Depends(current_user), session: Session = Depends(get_session)):
         only = board_filter(language, category)
         by = by if by in boards.METRICS else "time"
@@ -248,7 +253,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                       only=only, by=by, languages=boards.languages(session))
 
     @app.get("/puzzles/{puzzle_id}")
-    def puzzle_board(request: Request, puzzle_id: int, view: str = "pb", language: str = "", category: str = "",
+    def puzzle_board(request: Request, puzzle_id: int, view: str = "pb", language: str = "", category: str = DEFAULT_CATEGORY,
                      by: str = "time", input: int | None = None, user: User = Depends(current_user),
                      session: Session = Depends(get_session)):
         puzzle = get_puzzle(session, puzzle_id)

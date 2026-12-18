@@ -880,3 +880,16 @@ def test_public_profiles_skip_anonymous_puzzles(env):
     assert "secret" in client.get("/users/alice", headers=as_user("alice")).text
     board = client.get("/puzzles/2", headers=as_user("bob")).text
     assert 'href="/users/alice"' not in board
+
+
+def test_boards_default_to_human_entries(env):
+    settings, rs, app, client, api = env
+    add_puzzle(client)
+    submit(client, "alice", "bot", project(**{"submission.toml": 'category = "ai"\n', "speed": "5"}))
+    submit(client, "bob", "hand", project(speed="50"))
+    drain(rs, api)
+    default = client.get("/puzzles/1", headers=as_user("bob")).text
+    assert ">bob<" in default and ">alice<" not in default and 'value="human" selected' in default
+    everyone = client.get("/puzzles/1?category=all", headers=as_user("bob")).text
+    assert ">alice<" in everyone and 'value="all" selected' in everyone and "category=all" in everyone
+    assert ">alice<" in client.get("/puzzles/1?category=ai", headers=as_user("bob")).text

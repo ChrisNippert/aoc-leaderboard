@@ -13,10 +13,10 @@
     </select></label>
   <label>Category
     <select name="category" onchange="this.form.submit()">
-      <option value="">all</option>
+      <option value="all" {% if not only.category %}selected{% endif %}>all</option>
       {% for key, label in categories.items() %}<option value="{{ key }}" {% if only.category == key %}selected{% endif %}>{{ label }}</option>{% endfor %}
     </select></label>
   <noscript><button>Filter</button></noscript>
-  {% if only.language or only.category %}<a href="?{% if view %}view={{ view }}{% endif %}{% if tab %}&input={{ tab.id }}{% endif %}{% if by != 'time' %}{{ '&' if view else '' }}by={{ by }}{% endif %}">clear filters</a>
+  {% if only.language or only.category != default_category %}<a href="?{% if view %}view={{ view }}{% endif %}{% if tab %}&input={{ tab.id }}{% endif %}{% if by != 'time' %}{{ '&' if view else '' }}by={{ by }}{% endif %}">reset filters</a>
   <span class="muted">Ranks are among the shown submissions only.</span>{% endif %}
 </form>

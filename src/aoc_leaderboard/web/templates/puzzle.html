@@ -12,7 +12,7 @@
     {{ limits.warmup }} warm-up run{{ "s" if limits.warmup != 1 }}, then {{ limits.runs }} timed run{{ "s" if limits.runs != 1 }}.
     Time limit {{ "%g"|format(limits.timeout) if limits.timeout else 60 }} s per run; build limit {{ limits.build_timeout or 300 }} s.</div>
 </div>
-{% set keep = ("&language=" ~ (only.language|urlencode) if only.language else "") ~ ("&category=" ~ only.category if only.category else "") ~ ("&by=" ~ by if by != "time" else "") %}
+{% set keep = ("&language=" ~ (only.language|urlencode) if only.language else "") ~ ("&category=" ~ (only.category or "all") if only.category != default_category else "") ~ ("&by=" ~ by if by != "time" else "") %}
 {% set tab_param = "&input=" ~ tab.id if tab else "" %}
 <p>
   {% if view == "pb" %}<strong>Personal bests</strong> · <a href="?view=entries{{ keep }}{{ tab_param }}">All entries</a>
