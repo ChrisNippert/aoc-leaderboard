@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from .models import Entry, Job, Submission
+from .models import Entry, Job, Submission, SubmissionActivity
 
 MAX_ATTEMPTS = 3
 
@@ -65,8 +65,12 @@ def claim(session: Session, worker: str, lease_seconds: int, last_user: int | No
                 lease_expires_at=current + timedelta(seconds=lease_seconds), attempts=Job.attempts + 1,
                 progress="claimed", progress_at=current)
     ).rowcount
+    job = session.get(Job, job_id) if claimed else None
+    if job is not None:
+        session.add(SubmissionActivity.for_submission(
+            job.submission, "Benchmark started", worker, f"Job #{job.id} · {job.input.label}"))
     session.commit()
-    return session.get(Job, job_id) if claimed else None
+    return job
 
 
 def extend_lease(session: Session, job_id: int, worker: str, lease_seconds: int,
@@ -89,10 +93,13 @@ def expire_leases(session: Session) -> list[int]:
         select(Job).where(Job.state == "running", Job.lease_expires_at < now())
     ).all()
     for job in expired:
+        worker = job.worker
         job.worker = job.lease_expires_at = job.progress = None
         job.state = "failed" if job.attempts >= MAX_ATTEMPTS else "queued"
         if job.state == "failed":
             job.finished_at = now()
+            session.add(SubmissionActivity.for_submission(
+                job.submission, "Benchmark failed", worker, f"Job #{job.id} · {job.input.label} · lease expired"))
     session.commit()
     return [job.id for job in expired]
 

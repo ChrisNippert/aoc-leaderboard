@@ -443,6 +443,14 @@ def test_delete_own_submissions(env):
     assert "alice" not in client.get("/puzzles/1", headers=as_user("carol")).text.split("<table>")[1]
     # Admins can delete anyone's.
     assert client.post("/entries/2/delete", headers=as_user("admin"), follow_redirects=False).status_code == 303
+    assert client.get("/admin/logs", headers=as_user("alice")).status_code == 403
+    logs = client.get("/admin/logs", headers=as_user("admin")).text
+    bob_events = [row for row in logs.split("<tr>") if "bob / main v1 (#3)" in row]
+    assert [action for row in bob_events
+            for action in ("Deleted", "Benchmark finished", "Benchmark started", "Submitted")
+            if f"<td>{action}</td>" in row] == ["Deleted", "Benchmark finished", "Benchmark started", "Submitted"]
+    assert "<td>admin</td>" in bob_events[0]
+    assert "<td>home</td>" in bob_events[1] and " · ok</td>" in bob_events[1]
 
 
 def test_deleting_a_running_job_stops_the_worker(env):

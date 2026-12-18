@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from . import commands
 from .config import Settings
 from . import codesize
-from .models import CATEGORIES, Entry, Puzzle, Submission, User
+from .models import CATEGORIES, Entry, Puzzle, Submission, SubmissionActivity, User
 from .scheduler import queue_jobs
 from .storage import Storage
 from .treehash import IGNORED_DIRS, tree_hash
@@ -321,6 +321,8 @@ def create_submission(
     )
     session.add(submission)
     queue_jobs(session, submission, puzzle.inputs, "official")
+    session.flush()
+    session.add(SubmissionActivity.for_submission(submission, "Submitted", user.login))
     session.commit()
     return submission
 

@@ -2,7 +2,7 @@
 
 from sqlalchemy.orm import Session
 
-from .models import Job, Result, Sample
+from .models import Job, Result, Sample, SubmissionActivity
 from .scheduler import now
 
 LOG_LIMIT = 256 * 1024
@@ -56,5 +56,7 @@ def record(session: Session, job: Job, outcome: dict) -> Result:
     job.finished_at = now()
     job.lease_expires_at = None
     job.progress = None
+    session.add(SubmissionActivity.for_submission(
+        job.submission, "Benchmark finished", job.worker, f"Job #{job.id} · {job.input.label} · {result.status}"))
     session.commit()
     return result

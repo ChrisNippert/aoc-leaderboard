@@ -18,7 +18,7 @@ from starlette.datastructures import UploadFile
 from .. import boards
 from ..config import Settings, load_settings
 from ..db import init_db, make_engine
-from ..models import CATEGORIES, Entry, Job, LoginSession, Puzzle, PuzzleInput, Submission, User, Worker
+from ..models import CATEGORIES, Entry, Job, LoginSession, Puzzle, PuzzleInput, Submission, SubmissionActivity, User, Worker
 from ..names import Namer
 from ..scheduler import now, queue_jobs, release_held
 from ..storage import Storage
@@ -432,9 +432,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def can_delete(user: User, entry: Entry) -> bool:
         return user.is_admin or entry.user_id == user.id
 
-    def delete_submission(session: Session, submission: Submission) -> Entry | None:
+    def delete_submission(session: Session, submission: Submission, actor: User) -> Entry | None:
         """Remove a version with its jobs, results and samples. Returns the entry if it still exists."""
         entry, tree = submission.entry, submission.tree_hash
+        session.add(SubmissionActivity.for_submission(submission, "Deleted", actor.login))
         for job in submission.jobs:
             if job.result is not None:
                 for sample in job.result.samples:
@@ -458,7 +459,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         submission = session.get(Submission, submission_id)
         if submission is None or not can_delete(user, submission.entry):
             raise HTTPException(404)
-        entry = delete_submission(session, submission)
+        entry = delete_submission(session, submission, user)
         return RedirectResponse(f"/entries/{entry.id}" if entry else "/me", status_code=303)
 
     @app.post("/entries/{entry_id}/delete")
@@ -467,7 +468,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if entry is None or not can_delete(user, entry):
             raise HTTPException(404)
         for submission in list(entry.submissions):
-            if delete_submission(session, submission) is None:
+            if delete_submission(session, submission, user) is None:
                 break
         return RedirectResponse("/me", status_code=303)
 
@@ -497,6 +498,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         users = session.scalars(select(User).order_by(User.login)).all()
         return render(request, "admin.html", user, puzzles=puzzles, users=users, error=None, new_key=None,
                       **admin_live_context(session))
+
+    @app.get("/admin/logs")
+    def admin_logs(request: Request, user: User = Depends(require_admin), session: Session = Depends(get_session)):
+        events = session.scalars(select(SubmissionActivity).order_by(SubmissionActivity.id.desc()).limit(100)).all()
+        return render(request, "admin_logs.html", user, events=events)
 
     @app.get("/admin/events")
     async def admin_events(request: Request):
@@ -552,7 +558,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(400, "can't delete yourself")
         for entry in session.scalars(select(Entry).where(Entry.user_id == member.id)).all():
             for submission in list(entry.submissions):
-                delete_submission(session, submission)
+                delete_submission(session, submission, user)
         session.execute(delete(LoginSession).where(LoginSession.user_id == member.id))
         session.delete(member)
         session.commit()

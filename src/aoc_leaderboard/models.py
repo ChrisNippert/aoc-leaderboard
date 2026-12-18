@@ -150,6 +150,30 @@ class Submission(Base):
     jobs: Mapped[list["Job"]] = relationship(back_populates="submission")
 
 
+class SubmissionActivity(Base):
+    """A snapshot of a submission event that survives deletion of the original rows."""
+
+    __tablename__ = "submission_activity"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    action: Mapped[str] = mapped_column(String(40))
+    actor: Mapped[str | None] = mapped_column(String(100))
+    submission_id: Mapped[int]
+    owner: Mapped[str] = mapped_column(String(100))
+    puzzle_title: Mapped[str] = mapped_column(String(100))
+    entry_name: Mapped[str] = mapped_column(String(100))
+    version: Mapped[int]
+    detail: Mapped[str | None] = mapped_column(String(300))
+
+    @classmethod
+    def for_submission(cls, submission: Submission, action: str, actor: str | None,
+                       detail: str | None = None):
+        entry = submission.entry
+        return cls(action=action, actor=actor, submission_id=submission.id, owner=entry.user.login,
+                   puzzle_title=entry.puzzle.title, entry_name=entry.name, version=submission.version,
+                   detail=detail)
+
+
 class Job(Base):
     __tablename__ = "jobs"
     id: Mapped[int] = mapped_column(primary_key=True)
