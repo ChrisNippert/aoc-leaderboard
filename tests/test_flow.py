@@ -515,7 +515,8 @@ def test_submit_page_filters_folders(env):
     assert "const IGNORED_DIRS = new Set(" in page
     assert all(f'"{name}"' in page for name in IGNORED_DIRS)
     assert 'id="folder-summary"' in page and 'id="dropzone"' in page
-    assert 'id="pick-files"' in page and 'webkitdirectory' in page
+    assert page.count('type="file"') == 1
+    assert 'id="pick-files"' in page and 'id="selected-files"' in page
 
 
 def test_lone_archive_and_loose_files(env):
