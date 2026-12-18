@@ -158,6 +158,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def puzzle_list(session) -> list[Puzzle]:
         return sorted(session.scalars(select(Puzzle)).all(), key=lambda p: p.sort_key)
 
+    @app.get("/rules")
+    def rules(request: Request, session: Session = Depends(get_session)):
+        # Public, so invitees can read the rules before signing in.
+        try:
+            user = current_user(request, session)
+        except (LoginRequired, HTTPException):
+            user = None
+        return render(request, "rules.html", user, runs=settings.runs, warmup=settings.warmup)
+
     @app.get("/healthz")
     def healthz():
         return {"ok": True}

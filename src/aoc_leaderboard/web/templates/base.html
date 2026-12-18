@@ -64,6 +64,17 @@
     .dropzone + .muted { margin-top: 6px; }
     #folder-summary { margin-top: 6px; overflow-wrap: anywhere; }
     #folder-summary.bad { color: var(--bad); }
+    .rules { max-width: 760px; line-height: 1.55; }
+    .rules h3 { margin-top: 32px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+    .rules h4 { margin: 20px 0 6px; }
+    .rules li { margin: 4px 0; }
+    .rules :target { scroll-margin-top: 12px; }
+    .toc a { margin: 0 2px; }
+    .formula { display: flex; align-items: center; gap: 6px; font-size: 16px; margin: 12px 0 12px 16px; }
+    .fraction { display: inline-flex; flex-direction: column; text-align: center; line-height: 1.2; }
+    .fraction > span:first-child { border-bottom: 1px solid currentColor; padding: 0 3px; }
+    .sum { display: inline-flex; flex-direction: column; align-items: center; line-height: 1; font-size: 12px; }
+    .sum .sigma { font-size: 26px; }
     .tag { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
            color: var(--bg); background: var(--accent); }
     .scroll { overflow-x: auto; }
@@ -86,10 +97,12 @@
     <h1><a href="/">AoC Leaderboard</a></h1>
     {% if user %}
     <nav>
-      <a href="/submit">Submit</a><a href="/me">My entries</a>{% if user.is_admin %}<a href="/admin">Admin</a>{% endif %}
+      <a href="/submit">Submit</a><a href="/me">My entries</a><a href="/rules">Rules</a>{% if user.is_admin %}<a href="/admin">Admin</a>{% endif %}
       <span class="muted">{{ user.display_name or user.login }}{% if user.is_admin %} (admin){% endif %}</span>
       {% if auth_mode == "keys" %}<form method="post" action="/logout" style="display:inline"><button class="link">Sign out</button></form>{% endif %}
     </nav>
+    {% else %}
+    <nav><a href="/rules">Rules</a><a href="/login">Sign in</a></nav>
     {% endif %}
   </header>
   <main>{% block content %}{% endblock %}</main>

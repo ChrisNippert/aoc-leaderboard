@@ -261,7 +261,7 @@ function ignorePatterns(text) {
 </script>
 
 <div class="card">
-  <strong>Project layout</strong>
+  <strong>Project layout</strong> <span class="muted">(see the <a href="/rules">rules</a> for everything else)</span>
   <ul>
     <li><code>prepare</code>: how to build, run with Bash as root in an offline VM from a writable copy of your project. Either a script in the project (default <code>prepare.sh</code>) or a command such as <code>make main</code>. Build in place; system packages it installs carry over into the timed runs.</li>
     <li><code>run</code>: what to time (default <code>run</code>). A path such as <code>bin/main</code>, or a path with arguments such as <code>build/day2 4</code> or <code>./main 4</code>, is executed directly. Anything that needs a shell, such as <code>python3 sol.py</code>, runs through a shell from your project directory. It reads the puzzle input on stdin and prints one line.</li>

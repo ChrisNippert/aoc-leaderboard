@@ -567,3 +567,17 @@ def test_code_size(env):
     page = client.get("/puzzles/1?by=size", headers=as_user("bob")).text
     assert "Code ▲" in page and "9 tok · 1 lines" in page
     assert "Size ratio" in client.get("/?by=size", headers=as_user("bob")).text
+
+
+def test_admin_queue_refreshes(env):
+    settings, rs, app, client, api = env
+    page = client.get("/admin", headers=as_user("admin")).text
+    assert 'id="live" hx-get="/admin"' in page and 'hx-select="#live"' in page
+
+
+def test_rules_page_is_public(env):
+    settings, rs, app, client, api = env
+    page = client.get("/rules", follow_redirects=False)
+    assert page.status_code == 200 and "Fair play" in page.text and "Sign in" in page.text
+    assert f"=&nbsp;{settings.runs} times" in page.text
+    assert 'href="/rules"' in client.get("/", headers=as_user("alice")).text

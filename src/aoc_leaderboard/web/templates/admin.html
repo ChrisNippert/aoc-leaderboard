@@ -61,6 +61,9 @@
   <button>Create and show key</button>
 </form>
 
+{# Workers and jobs refresh in place every few seconds; the forms above are left alone. #}
+<div id="live" hx-get="/admin" hx-trigger="every 3s [document.visibilityState === 'visible']"
+     hx-select="#live" hx-swap="outerHTML">
 <h3>Workers</h3>
 {% if workers %}
 <div class="scroll"><table>
@@ -96,4 +99,5 @@
       <td class="muted">{{ j.finished_at.strftime("%Y-%m-%d %H:%M:%S") if j.finished_at else "" }}</td></tr>
   {% endfor %}
 </table></div>
+</div>
 {% endblock %}

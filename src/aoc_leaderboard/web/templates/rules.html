@@ -1,0 +1,161 @@
+{% extends "base.html" %}
+{% block title %}Rules{% endblock %}
+{% block content %}
+<article class="rules">
+<h2>AoC 2026 Optimization Leaderboard: Rules</h2>
+<nav class="toc muted">
+  <a href="#goal">Goal</a> · <a href="#rules">Rules</a> · <a href="#submitting">Submitting</a> ·
+  <a href="#evaluation">Evaluation</a> · <a href="#disputes">Disputes</a>
+</nav>
+
+<h3 id="goal">Goal</h3>
+<p>Optimize solutions to the 2026 Advent of Code puzzles and compare them on a shared leaderboard. Every entry is
+built and measured on the same machine in the same environment.</p>
+
+<h3 id="rules">Rules</h3>
+
+<h4 id="ai">AI usage</h4>
+<ol>
+  <li>No AI for solving or optimizing a problem. This includes algorithm choice, data structure choice, and
+    performance ideas.</li>
+  <li>Minimal AI for implementation and debugging, <strong>syntax only</strong>. Fine: “how do I read stdin in
+    Zig”. Not fine: “why is this slow” or “fix my solution”.</li>
+  <li>Disclose how your code was written with <code>category</code> in <code>submission.toml</code>
+    (see <a href="#project">Project</a>). Entries written mostly by an AI must say <code>"ai"</code>.</li>
+</ol>
+
+<h4 id="correctness">Correctness</h4>
+<ol>
+  <li>A submission must print the correct answer for the evaluation input on every run. Any wrong answer
+    disqualifies the submission.</li>
+  <li>Solutions must be general. They must work on any official input for that puzzle, not just yours. Hardcoding
+    answers or input-specific constants is not allowed.</li>
+  <li>Organizers may run a submission on other official inputs to check that it's general.</li>
+</ol>
+
+<h4 id="fair-play">Fair play</h4>
+<ol>
+  <li>No network access. Only the dependency download step has network; your build and your runs do not.</li>
+  <li>Input data comes only from <code>stdin</code>. Your own project files and system files are fine to read.</li>
+  <li>No storing data between runs. Each run starts with a clean <code>/tmp</code> and no processes left over from
+    earlier runs.</li>
+  <li>Everything is built from source on the worker. Uploads containing compiled binaries are rejected.</li>
+  <li>Don't interfere with the timing harness or the VM, and don't change system settings during the build that
+    affect the runs.</li>
+</ol>
+
+<h4 id="languages">Languages and dependencies</h4>
+<ol>
+  <li>Common toolchains are preinstalled (see <a href="#environment">Environment</a>).</li>
+  <li>Any other Ubuntu 26.04 package can be listed under <code>apt</code>. It's downloaded with its dependencies
+    and installed before your build.</li>
+  <li>Dependencies from lockfiles are fetched automatically: <code>Cargo.lock</code>,
+    <code>package-lock.json</code>, <code>packages.lock.json</code>, and <code>requirements.txt</code> with
+    hashes.</li>
+</ol>
+
+<h4 id="parts">Parts</h4>
+<ol>
+  <li>Each part of each day is its own puzzle (e.g. <code>2-1</code>, <code>2-2</code>) with its own
+    leaderboard.</li>
+  <li>Each submission handles exactly one part.</li>
+</ol>
+
+<h3 id="submitting">Submitting</h3>
+
+<h4 id="project">Project</h4>
+<p>Upload your project as a folder, a <code>.tar.gz</code>/<code>.zip</code> archive, or a set of files, under an
+entry name (e.g. <code>my-solution</code>) on the <a href="/submit">Submit</a> page. Uploading again under the same
+name adds a new version. Identical uploads are rejected. You can delete your own versions and entries.</p>
+<p>A <code>submission.toml</code> at the project root configures the build:</p>
+<pre><code># build script in the project, or a command
+prepare  = "clang++ -std=c++20 main.cpp -o main"
+run      = "main"                     # binary to benchmark
+language = "C++"                      # label shown on the leaderboard
+apt      = ["build-essential", "clang"]  # extra Ubuntu packages, if not preinstalled
+ignore   = ["bin/", "build/"]         # left out of the upload (gitignore-style)
+category = "human"                    # "human", "ai-assisted", or "ai"
+source   = ["main.cpp"]               # files counted for code size</code></pre>
+<ul>
+  <li><strong>Build:</strong> runs as root in an offline VM, from a writable copy of your project. Build in place.
+    Anything you install during the build is available to your runs.</li>
+  <li><strong>Run:</strong> a path inside your project (<code>bin/main</code>), optionally with arguments
+    (<code>build/day2 4</code>, <code>./main 4</code>), is executed directly. Anything else
+    (<code>python3 sol.py</code>) runs through a shell from your project directory.</li>
+  <li>Command-line arguments are allowed.</li>
+  <li><strong><code>category</code>:</strong> <code>"human"</code> (the default), <code>"ai-assisted"</code>
+    (written with AI help within the <a href="#ai">AI usage</a> rules), or <code>"ai"</code> (an AI wrote most of
+    it).</li>
+  <li><strong><code>source</code>:</strong> the files that make up your solution (paths or patterns like
+    <code>"src/*.rs"</code>). Without it, every source file in your language counts.</li>
+  <li>Source code is private by default. You can make an entry's source public.</li>
+</ul>
+
+<h4 id="limits">Limits</h4>
+<ul>
+  <li>Upload: {{ max_upload_mib }} MiB and {{ max_files }} files, after ignored files are left out.</li>
+  <li>Build: 300 seconds. Each dependency download: 300 seconds.</li>
+  <li>Each run: 60 seconds. Hitting the limit is a disqualification.</li>
+  <li>Output: 1 MB on stdout.</li>
+</ul>
+
+<h4 id="input">Input</h4>
+<p>Input is given on stdin, exactly as downloaded from Advent of Code, including the trailing newline.</p>
+
+<h4 id="output">Output</h4>
+<p>Print one line to stdout with the answer. A trailing newline is optional. Nothing else may go to stdout. stderr
+is ignored during timing. If the correctness check fails, the end of your stderr is shown to you to help debug.</p>
+
+<h3 id="evaluation">Evaluation</h3>
+
+<h4 id="environment">Environment</h4>
+<p>Runs happen in microVMs running Ubuntu 26.04:</p>
+<ul>
+  <li>CPU: 4 vCPUs on a Xeon W-2133, not pinned to physical cores</li>
+  <li>RAM: 4 GB, shared with <code>/tmp</code> (up to 2 GB, the only writable directory)</li>
+  <li>No GPU, no network</li>
+  <li>Preinstalled: GCC 15.2, Clang/LLD 21.1, CMake 4.2, Ninja, Make, Rust 1.93, Go 1.26, Python 3.14, PyPy 7.3,
+    Node.js 22, OpenJDK 25</li>
+</ul>
+<p>Your program runs as an unprivileged user.</p>
+
+<h4 id="timing">Timing</h4>
+<p>First, one untimed run in a fresh VM checks your output. If it's wrong, nothing is timed. Then, in another fresh
+VM, your program <var>P</var> runs {% if warmup %}{{ warmup }} time{{ "s" if warmup != 1 }} as warmup and then
+{% endif %}<var>n</var>&nbsp;=&nbsp;{{ runs }} times on the evaluation input <var>x</var>. Every run is checked against the
+answer. Let <var>T</var>(<var>P<sub>i</sub></var>(<var>x</var>)) be the wall time of run <var>i</var> as measured
+by the harness. VM startup is excluded. Your time is the mean:</p>
+<p class="formula">
+  <var>μ</var> = <span class="fraction"><span>1</span><span><var>n</var></span></span>
+  <span class="sum"><span class="limit"><var>n</var></span><span class="sigma">Σ</span><span class="limit"><var>i</var>=1</span></span>
+  <var>T</var>(<var>P<sub>i</sub></var>(<var>x</var>))
+</p>
+<p>with <var>σ</var> the sample standard deviation of the <var>n</var> runs.</p>
+<ul>
+  <li>Lower <var>μ</var> ranks higher.</li>
+  <li>Two submissions tie when |<var>μ<sub>A</sub></var> − <var>μ<sub>B</sub></var>| ≤
+    (<var>σ<sub>A</sub></var> + <var>σ<sub>B</sub></var>) / 2. An entry that ties with the one ranked above it
+    shares its rank.</li>
+  <li>Only results measured against the current evaluation input count. If organizers correct an input, affected
+    submissions are rerun.</li>
+</ul>
+
+<h4 id="rankings">Other rankings</h4>
+<p>Each board can also be ranked by:</p>
+<ul>
+  <li><strong>Peak memory:</strong> the program's largest resident memory during a run, averaged over the timed
+    runs. Lower ranks higher, with the same tie rule.</li>
+  <li><strong>Code size:</strong> the number of tokens in your <code>source</code> files. Comments and whitespace
+    don't count, and a string literal is one token. Lower ranks higher.</li>
+</ul>
+<p>Boards can be filtered by language and by category. Ranks are then among the shown entries only.</p>
+
+<h4 id="personal-bests">Personal bests</h4>
+<p>Each person's best version for the chosen ranking appears on the board: the fastest, the least memory, or the
+smallest code among their passing versions. The “all entries” view shows each named entry's best version.</p>
+
+<h3 id="disputes">Disputes</h3>
+<p>Organizers make the final call on whether a submission follows the rules. If something isn't covered here, ask
+before you submit.</p>
+</article>
+{% endblock %}
