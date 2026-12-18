@@ -8,7 +8,7 @@
   {% for p in puzzles %}{% set lead = leaders[p.id] %}
   <tr>
     <td><a href="/puzzles/{{ p.id }}{{ '?by=' ~ by if by != 'time' else '' }}">{{ p.title }}</a>{% if p.subtitle %} <span class="muted">{{ p.subtitle }}</span>{% endif %}</td>
-    <td>{% if lead %}{{ name(lead.submission.entry.user, p) }} <span class="muted">{{ lead.submission.entry.name }} v{{ lead.submission.version }}</span>{% else %}<span class="muted">no entries</span>{% endif %}</td>
+    <td>{% if lead %}{{ name.link(lead.submission.entry.user, p) }} <span class="muted">{{ lead.submission.entry.name }} v{{ lead.submission.version }}</span>{% else %}<span class="muted">no entries</span>{% endif %}</td>
     <td class="num">{% if lead %}{{ fmt_score(lead.score, "time", lead.multi) }}{% endif %}</td>
     <td class="num">{% if lead %}{{ fmt_score(lead.memory, "memory", lead.multi) }}{% endif %}</td>
     <td class="num">{% if lead and lead.submission.code_tokens is not none %}{{ lead.submission.code_tokens }} tok{% endif %}</td>
@@ -28,7 +28,7 @@
 <div class="scroll"><table>
   <tr><th class="num">#</th><th>User</th><th class="num">Problems</th><th class="num">Mean rank</th><th class="num">{{ ratio }}</th></tr>
   {% for s in standings %}
-  <tr><td class="num">{{ loop.index }}</td><td>{{ name(s.user) }}</td><td class="num">{{ s.problems }}</td>
+  <tr><td class="num">{{ loop.index }}</td><td>{{ name.link(s.user) }}</td><td class="num">{{ s.problems }}</td>
       <td class="num">{{ "%.2f"|format(s.mean_rank) }}</td><td class="num">{{ "%.3f"|format(s.mean_speed_ratio) }}</td></tr>
   {% endfor %}
 </table></div>

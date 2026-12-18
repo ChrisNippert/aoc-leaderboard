@@ -38,7 +38,7 @@
   {% for position, row in rows %}{% set s = row.submission %}
   <tr>
     <td class="num">{{ position }}</td>
-    <td>{{ name(s.entry.user, puzzle) }}</td>
+    <td>{{ name.link(s.entry.user, puzzle) }}</td>
     <td><a href="/entries/{{ s.entry.id }}">{{ s.entry.name }}</a> <a class="muted" href="/submissions/{{ s.id }}">v{{ s.version }}</a></td>
     <td>{{ s.language or "?" }}</td>
     <td>{{ categories.get(s.category, s.category) }}</td>

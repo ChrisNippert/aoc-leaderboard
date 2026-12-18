@@ -5,7 +5,7 @@
   <a class="button secondary" href="/admin/logs">Logs</a></div>
 
 <div class="section-head"><h3>Puzzles</h3>
-  <a class="button" href="/admin/puzzles/new">New puzzle</a></div>
+  <a href="/admin/puzzles/new">+ New puzzle</a></div>
 <div class="scroll"><table>
   <tr><th>Title</th><th>Subtitle</th><th>Inputs</th><th>Names</th></tr>
   {% for p in puzzles %}
@@ -18,7 +18,7 @@
   {% endfor %}
 </table></div>
 <div class="section-head"><h3>Users</h3>
-  <button type="button" onclick="document.getElementById('invite').showModal()">Invite</button></div>
+  <a href="#invite" onclick="document.getElementById('invite').showModal(); return false">+ Invite user</a></div>
 {% if new_key %}{% set member, key = new_key %}
 <div class="card">
   Access key for <strong>{{ member.login }}</strong>. It is shown only once, so copy it now:
@@ -30,7 +30,7 @@
   <tr><th>Name</th><th>Display name</th><th>Role</th><th>Key</th><th></th></tr>
   {% for u in users %}
   <tr class="{{ 'muted' if u.disabled }}">
-    <td>{{ u.login }}</td><td>{{ u.display_name or "" }}</td>
+    <td><a href="/users/{{ u.login|urlencode }}">{{ u.login }}</a>{% if u.profile_public %} <span class="muted">(public)</span>{% endif %}</td><td>{{ u.display_name or "" }}</td>
     <td>{{ "admin" if u.is_admin else "" }}{{ " disabled" if u.disabled }}</td>
     <td>{{ "issued" if u.key_hash else "none" }}</td>
     <td>

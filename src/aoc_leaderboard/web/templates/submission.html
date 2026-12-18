@@ -2,7 +2,7 @@
 {% block title %}{{ entry.name }} v{{ submission.version }}{% endblock %}
 {% block content %}
 <h2><a href="/entries/{{ entry.id }}">{{ entry.name }}</a> v{{ submission.version }}
-  <span class="muted">· {{ name(entry.user, entry.puzzle) }} · <a href="/puzzles/{{ entry.puzzle.id }}">{{ entry.puzzle.title }}</a></span></h2>
+  <span class="muted">· {{ name.link(entry.user, entry.puzzle) }} · <a href="/puzzles/{{ entry.puzzle.id }}">{{ entry.puzzle.title }}</a></span></h2>
 
 {% if new %}<div class="card">Submitted. {% if same %}Note: the same code is also in your entr{{ "ies" if same|length > 1 else "y" }} {{ same|join(", ") }}.{% endif %}</div>{% endif %}
 

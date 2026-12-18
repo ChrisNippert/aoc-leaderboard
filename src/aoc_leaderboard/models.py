@@ -24,6 +24,8 @@ class User(Base):
     # Key mode: sha256 of the user's access key. The key itself is shown once and never stored.
     key_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
     disabled: Mapped[bool] = mapped_column(default=False)
+    # Anyone signed in may open the profile page (personal bests and stats, not source code).
+    profile_public: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 

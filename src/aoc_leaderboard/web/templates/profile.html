@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}{{ member.display_name or member.login }}{% endblock %}
+{% block content %}
+{% set p = profile %}
+<h2>{{ member.display_name or member.login }}{% if member.display_name %} <span class="muted">{{ member.login }}</span>{% endif %}
+  <span class="tag {{ '' if member.profile_public else 'muted-tag' }}">{{ "public" if member.profile_public else "private" }}</span></h2>
+
+{% if own %}
+<form method="post" action="/me/profile" class="card">
+  {% if member.profile_public %}
+  Your profile is <strong>public</strong>: anyone signed in can open it by clicking your name.
+  <input type="hidden" name="public" value="0"><button class="button secondary">Make private</button>
+  {% else %}
+  Your profile is <strong>private</strong>: only you and admins can see it.
+  <input type="hidden" name="public" value="1"><button>Make public</button>
+  {% endif %}
+  <div class="muted">It shows your personal bests, ranks and stats, never your source code. Puzzles with anonymous
+    boards are left out for everyone but you and admins.</div>
+</form>
+{% endif %}
+
+<div class="tiles">
+  <div class="tile"><div class="big">{{ p.solved }}</div><div class="muted">puzzle{{ "s" if p.solved != 1 }} solved{% if p.puzzles|length > p.solved %} of {{ p.puzzles|length }} tried{% endif %}</div></div>
+  <div class="tile"><div class="big">{{ p.versions }}</div><div class="muted">version{{ "s" if p.versions != 1 }} submitted{% if p.pass_rate is not none %}, {{ "%.0f"|format(p.pass_rate * 100) }}% passed{% endif %}</div></div>
+  <div class="tile"><div class="big">{{ p.wins }}</div><div class="muted">first place{{ "s" if p.wins != 1 }} by time{% if p.podiums %} · {{ p.podiums }} in the top 3{% endif %}</div></div>
+  {% if p.standing %}<div class="tile"><div class="big">#{{ p.standing[0] }}</div><div class="muted">overall, of {{ p.standing[1] }}</div></div>{% endif %}
+</div>
+
+<h3>Personal bests</h3>
+{% if p.puzzles %}
+<div class="scroll"><table>
+  <tr><th>Puzzle</th><th class="num">Time</th><th class="num">Rank</th><th class="num">Peak RAM</th><th class="num">Rank</th>
+      <th class="num">Code</th><th class="num">Rank</th><th class="num" title="first passing version ÷ personal best">Improved</th>
+      <th class="num">Versions</th><th>Best version</th></tr>
+  {% macro rank(r) %}{% if r %}<span class="{{ 'ok' if r[0] == 1 else '' }}">{{ r[0] }}</span><span class="muted">/{{ r[1] }}</span>{% else %}<span class="muted">–</span>{% endif %}{% endmacro %}
+  {% for s in p.puzzles %}{% set b = s.best %}
+  <tr>
+    <td><a href="/puzzles/{{ s.puzzle.id }}">{{ s.puzzle.title }}</a>{% if s.puzzle.anonymous %} <span class="muted">(anonymous)</span>{% endif %}</td>
+    <td class="num">{{ fmt_score(b.score, "time", s.multi) if b else "–" }}</td><td class="num">{{ rank(s.ranks.time) }}</td>
+    <td class="num">{{ fmt_score(b.memory, "memory", s.multi) if b else "–" }}</td><td class="num">{{ rank(s.ranks.memory) }}</td>
+    <td class="num">{{ fmt_score(b.size, "size") if b else "–" }}</td><td class="num">{{ rank(s.ranks.size) }}</td>
+    <td class="num">{% if s.improvement and s.improvement > 1.0005 %}{{ "%.2f"|format(s.improvement) }}× faster{% else %}<span class="muted">–</span>{% endif %}</td>
+    <td class="num">{{ s.passing }}<span class="muted">/{{ s.versions }}</span></td>
+    <td>{% if b %}<a href="/submissions/{{ b.submission.id }}">{{ b.submission.entry.name }} v{{ b.submission.version }}</a>{% else %}<span class="muted">none passed yet</span>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table></div>
+<p class="muted">Ranks are among personal bests on each board, by that metric. Times on puzzles with several timed
+  inputs are the geometric mean ratio to the best (×1.000 = best everywhere). Improved compares the first passing
+  version with the personal best.</p>
+{% else %}
+<p class="muted">No submissions yet.</p>
+{% endif %}
+
+{% if p.versions %}
+<div class="breakdowns">
+  <div>
+    <h3>Languages</h3>
+    {% for name, count in p.languages %}
+    <div class="bar-row"><span>{{ name }}</span><span class="bar"><span style="width: {{ (count / p.versions * 100)|round(1) }}%"></span></span><span class="muted num">{{ count }}</span></div>
+    {% endfor %}
+  </div>
+  <div>
+    <h3>How it was written</h3>
+    {% for key, count in p.categories %}
+    <div class="bar-row"><span>{{ categories.get(key, key) }}</span><span class="bar"><span style="width: {{ (count / p.versions * 100)|round(1) }}%"></span></span><span class="muted num">{{ count }}</span></div>
+    {% endfor %}
+  </div>
+</div>
+
+<h3>Recent versions</h3>
+<div class="scroll"><table>
+  <tr><th>Puzzle</th><th>Version</th><th>Language</th><th>Status</th><th>Date</th></tr>
+  {% for s, status in p.recent %}
+  <tr><td>{{ s.entry.puzzle.title }}</td>
+      <td><a href="/submissions/{{ s.id }}">{{ s.entry.name }} v{{ s.version }}</a></td>
+      <td>{{ s.language or "?" }}</td>
+      <td class="{{ 'ok' if status == 'ok' else 'muted' if status in ('pending', 'stale') else 'bad' }}">{{ status }}</td>
+      <td class="muted">{{ s.created_at.strftime("%Y-%m-%d %H:%M") }}</td></tr>
+  {% endfor %}
+</table></div>
+{% endif %}
+{% endblock %}

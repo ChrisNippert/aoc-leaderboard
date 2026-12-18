@@ -2,6 +2,7 @@
 {% block title %}My entries{% endblock %}
 {% block content %}
 <h2>My entries</h2>
+<p class="muted">Your <a href="/users/{{ user.login|urlencode }}">profile</a> is {{ "public" if user.profile_public else "private" }}{% if not user.profile_public %}; make it public there so others can open it from your name{% endif %}.</p>
 {% if entries %}
 <div class="scroll"><table>
   <tr><th>Puzzle</th><th>Entry</th><th class="num">Versions</th><th class="num">Best</th><th>Source</th></tr>

@@ -2,6 +2,9 @@
 
 import hashlib
 import hmac
+from urllib.parse import quote
+
+from markupsafe import Markup, escape
 
 from .models import Puzzle, User
 
@@ -26,6 +29,17 @@ class Namer:
     def hidden(self, user: User, puzzle: Puzzle | None) -> bool:
         anonymous = puzzle.anonymous if puzzle is not None else self.standings_anonymous
         return anonymous and not self.viewer.is_admin and user.id != self.viewer.id
+
+    def can_open_profile(self, user: User) -> bool:
+        return user.profile_public or self.viewer.is_admin or user.id == self.viewer.id
+
+    def link(self, user: User, puzzle: Puzzle | None = None) -> Markup:
+        """The name as HTML, linked to the user's profile when the viewer may open it. Pseudonyms
+        are never linked, since that would reveal who they are."""
+        label = self(user, puzzle)
+        if self.hidden(user, puzzle) or not self.can_open_profile(user):
+            return escape(label)
+        return Markup('<a href="/users/{}">{}</a>').format(quote(user.login, safe=""), label)
 
     def __call__(self, user: User, puzzle: Puzzle | None = None) -> str:
         """Name for a user on a puzzle's pages (puzzle=None means the overall standings)."""

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
-from .. import boards
+from .. import boards, profiles
 from ..config import Settings, load_settings
 from ..db import init_db, make_engine
 from ..models import CATEGORIES, Entry, Job, LoginSession, Puzzle, PuzzleInput, Submission, SubmissionActivity, User, Worker
@@ -471,6 +471,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if delete_submission(session, submission, user) is None:
                 break
         return RedirectResponse("/me", status_code=303)
+
+    @app.get("/users/{login}")
+    def user_profile(request: Request, login: str, user: User = Depends(current_user),
+                     session: Session = Depends(get_session)):
+        member = session.scalar(select(User).where(User.login == login))
+        own = member is not None and member.id == user.id
+        if member is None or not (member.profile_public or own or user.is_admin):
+            raise HTTPException(404, "no such profile, or it's private")
+        puzzles = puzzle_list(session)
+        standings_anonymous = any(p.anonymous for p in puzzles)
+        profile = profiles.build(session, member, settings.runs, include_anonymous=own or user.is_admin,
+                                 standings_visible=own or user.is_admin or not standings_anonymous)
+        return render(request, "profile.html", user, profile=profile, member=member, own=own,
+                      standings_anonymous=standings_anonymous)
+
+    @app.post("/me/profile")
+    async def profile_visibility(request: Request, user: User = Depends(current_user),
+                                 session: Session = Depends(get_session)):
+        member = session.get(User, user.id)
+        member.profile_public = (await request.form()).get("public") == "1"
+        session.commit()
+        return RedirectResponse(f"/users/{quote(member.login, safe='')}", status_code=303)
 
     @app.get("/me")
     def my_entries(request: Request, user: User = Depends(current_user), session: Session = Depends(get_session)):

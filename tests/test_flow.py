@@ -845,3 +845,38 @@ def test_new_puzzle_page_and_deleting_an_input(env):
     with app.state.sessionmaker() as session:
         assert session.get(PuzzleInput, large) is None and session.query(Job).count() == 1
     assert "alice" in client.get("/puzzles/1", headers=as_user("bob")).text  # still ranked on the input left
+
+
+def test_profiles_are_private_until_made_public(env):
+    settings, rs, app, client, api = env
+    add_puzzle(client)
+    submit(client, "alice", "fast", project(speed="10"))
+    submit(client, "alice", "fast", project(speed="5"))
+    submit(client, "bob", "slow", project(speed="20"))
+    drain(rs, api)
+    assert client.get("/users/alice", headers=as_user("bob")).status_code == 404
+    own = client.get("/users/alice", headers=as_user("alice")).text
+    assert "Make public" in own and "Personal bests" in own and "1.83× faster" in own
+    assert "first place" in own and "Python" not in own
+    assert client.get("/users/alice", headers=as_user("admin")).status_code == 200
+    board = client.get("/puzzles/1", headers=as_user("bob")).text
+    assert 'href="/users/alice"' not in board and 'href="/users/bob"' in board  # bob sees his own link
+    client.post("/me/profile", headers=as_user("alice"), data={"public": "1"})
+    assert client.get("/users/alice", headers=as_user("bob")).status_code == 200
+    assert 'href="/users/alice"' in client.get("/puzzles/1", headers=as_user("bob")).text
+
+
+def test_public_profiles_skip_anonymous_puzzles(env):
+    settings, rs, app, client, api = env
+    add_puzzle(client)
+    add_puzzle(client, "secret")
+    client.post("/admin/puzzles/2/anonymous", headers=as_user("admin"), data={"anonymous": "1"})
+    submit(client, "alice", "x", project())
+    submit(client, "alice", "y", project(speed="7"), puzzle="2")
+    drain(rs, api)
+    client.post("/me/profile", headers=as_user("alice"), data={"public": "1"})
+    public = client.get("/users/alice", headers=as_user("bob")).text
+    assert "secret" not in public and "1-1" in public
+    assert "secret" in client.get("/users/alice", headers=as_user("alice")).text
+    board = client.get("/puzzles/2", headers=as_user("bob")).text
+    assert 'href="/users/alice"' not in board
