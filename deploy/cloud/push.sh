@@ -28,9 +28,9 @@ sudo cp /srv/aoc-leaderboard/deploy/cloud/aoc-web.service /srv/aoc-leaderboard/d
     /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl restart aoc-web aoc-worker-api
-sleep 2
+sudo systemctl enable --quiet aoc-web aoc-worker-api
 systemctl is-active aoc-web aoc-worker-api
-curl -fsS http://127.0.0.1:8000/healthz && echo " deployed $REVISION"
+curl -fsS --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:8000/healthz && echo " deployed $REVISION"
 REMOTE
 )
 # The archive goes over stdin; the remote script is passed as the command.
