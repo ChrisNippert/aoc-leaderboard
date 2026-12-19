@@ -48,11 +48,11 @@ def prepare_script(project: Path, prepare: str) -> str | None:
 
 
 def prepare_invocation(project: Path, prepare: str) -> str:
-    """Build from the project copy with the source and output paths as arguments."""
+    """Build from the writable project copy using the inherited environment."""
     script = prepare_script(project, prepare)
     if script is not None:
-        return f'/bin/bash ./{shlex.quote(script)} "$src" "$out"'
-    return f'/bin/bash -c {shlex.quote(prepare)} aoc-prepare "$src" "$out"'
+        return f"/bin/bash ./{shlex.quote(script)}"
+    return f"/bin/bash -c {shlex.quote(prepare)} aoc-prepare"
 
 
 def direct_run(run: str) -> tuple[str, list[str]] | None:

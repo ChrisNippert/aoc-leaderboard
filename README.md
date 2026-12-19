@@ -43,9 +43,10 @@ benchmark machine and pulls jobs through an SSH tunnel it opens itself. See
 A project folder or archive with:
 
 - `prepare.sh`: build script, run with Bash as root in an offline VM. The source
-  directory is `$1` and the writable output directory is `$2`. Fetched
-  dependencies are available in `$DEPS_DIR` (normally `/bench/deps`). The
-  same arguments and environment apply to an inline `prepare` command.
+  directory is `$SOURCE_DIR`, fetched dependencies are in `$DEPS_DIR`,
+  and the writable project copy is `$OUTPUT_DIR`, which is also the working
+  directory. Both scripts and inline `prepare` commands receive these environment
+  variables and zero positional arguments.
   Packages installed during preparation persist into the timed runs.
 - `run`: the command to benchmark. It reads the puzzle input on stdin and prints
   the answer. The default is the executable `run` under `/bench/out`.

@@ -334,8 +334,9 @@ function ignorePatterns(text) {
   <strong>Project layout</strong> <span class="muted">(see the <a href="/rules">rules</a> for everything else)</span>
   <ul>
     <li><code>prepare</code> is the build script (default <code>prepare.sh</code>) or a command such as <code>make main</code>.
-      It runs with Bash as root in an offline VM from a writable copy of your project. The source directory is <code>$1</code>,
-      the output directory is <code>$2</code>, and fetched dependencies are in <code>$DEPS_DIR</code>.
+      It runs with Bash as root in an offline VM. <code>$SOURCE_DIR</code> points to the original source,
+      <code>$DEPS_DIR</code> to fetched dependencies, and <code>$OUTPUT_DIR</code> to the writable project copy and current directory.
+      Scripts and inline commands receive zero positional arguments.
       Build in place. System packages installed during preparation carry over into the timed runs.</li>
     <li><code>run</code> is the command to benchmark (default <code>run</code>). It reads the puzzle input on stdin and prints one line.
       A relative executable path such as <code>bin/main</code> runs directly. For simple, unquoted arguments, include a slash in the path, as in <code>./main 4</code>.

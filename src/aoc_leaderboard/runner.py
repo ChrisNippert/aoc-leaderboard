@@ -93,7 +93,7 @@ WRAPPER = ".aoc-prepare.sh"
 WRAPPER_SCRIPT = """#!/bin/bash
 # Added by the AoC runner. The build runs from a writable copy of the project inside the output
 # directory, so `make` and friends build in place and `run` is a path inside the project.
-# The harness supplies src/deps/out. The submission gets src/out and DEPS_DIR.
+# The harness supplies src/deps/out. Expose those paths in the build environment.
 set -euo pipefail
 shopt -s nullglob
 src=$1 deps=$2 out=$3
@@ -109,7 +109,7 @@ if (( ${{#debs[@]}} )); then
     echo "aoc: packages installed"
 fi
 echo "aoc: building"
-export DEPS_DIR="$deps"
+export SOURCE_DIR="$src" DEPS_DIR="$deps" OUTPUT_DIR="$out"
 cd "$out"
 touch /tmp/aoc-build-start
 {build}
