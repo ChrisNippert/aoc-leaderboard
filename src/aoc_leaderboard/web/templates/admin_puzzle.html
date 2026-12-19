@@ -1,11 +1,14 @@
 {% extends "base.html" %}
 {% block title %}Edit {{ puzzle.title }}{% endblock %}
 {% block content %}
-<p><a href="/admin">← Admin</a> · <a href="/puzzles/{{ puzzle.id }}">View board</a></p>
-<h2>Edit {{ puzzle.title }}{% if puzzle.subtitle %} <span class="muted">{{ puzzle.subtitle }}</span>{% endif %}</h2>
+<p><a href="/admin">← Admin</a></p>
+<div class="section-head">
+  <h2>Edit {{ puzzle.title }}{% if puzzle.subtitle %} <span class="muted">{{ puzzle.subtitle }}</span>{% endif %}</h2>
+  <a href="/puzzles/{{ puzzle.id }}">View board</a>
+</div>
 
+<h3>Details</h3>
 <form method="post" action="/admin/puzzles/{{ puzzle.id }}" class="card">
-  <strong>Details</strong>
   <label>Title <input type="text" name="title" value="{{ puzzle.title }}" maxlength="100" required></label>
   <label>Subtitle <input type="text" name="subtitle" value="{{ puzzle.subtitle or '' }}" maxlength="200"></label>
   <label>Description (optional) <textarea name="description" rows="4">{{ puzzle.description or '' }}</textarea></label>
@@ -19,8 +22,9 @@
   <div class="actions"><button>Save details</button></div>
 </form>
 
+<h3>Limits</h3>
 <form method="post" action="/admin/puzzles/{{ puzzle.id }}" class="card">
-  <strong>Limits</strong> <span class="muted">(blank uses the default)</span>
+  <p class="muted">Leave a field blank to use its default.</p>
   {% include "_limits_fields.html" %}
   <p class="muted">These apply to every input of this puzzle and are shown on its board. Changing them doesn't rerun
     anything; results with a different number of timed runs stop counting until they're rerun.</p>
@@ -33,33 +37,44 @@
   are also measured: with one, the board ranks by its time; with several, by the geometric mean of time ÷ best time
   on each input, and each input gets its own tab. <strong>Check only</strong> inputs are run once for correctness.</p>
 {% for row, info in inputs %}
-<div class="card">
-  <form method="post" action="/admin/puzzles/{{ puzzle.id }}/inputs/{{ row.id }}" enctype="multipart/form-data">
-    <div class="input-head">
-      <strong>{{ row.label }}</strong>
-      <span class="tag {{ '' if row.timed else 'muted-tag' }}">{{ "timed" if row.timed else "check only" }}</span>
-      {% if info %}<span class="muted">{{ info.bytes }} bytes · {{ info.lines }} line{{ "s" if info.lines != 1 }} · sha256 <code>{{ row.input_sha256[:12] }}</code></span>{% endif %}
+<article class="card input-card">
+  <div class="section-head">
+    <h4>{{ row.label }} <span class="muted">· {{ "timed" if row.timed else "check only" }}</span></h4>
+    <div class="actions">
+      <form method="post" action="/admin/puzzles/{{ puzzle.id }}/inputs/{{ row.id }}/rerun" class="inline"
+            onsubmit="return confirm('Run every version of {{ puzzle.title }} on {{ row.label }} again?')">
+        <button class="link">Rerun on this input</button>
+      </form>
+      <form method="post" action="/admin/puzzles/{{ puzzle.id }}/inputs/{{ row.id }}/delete" class="inline"
+            onsubmit="return confirm('Delete the input {{ row.label }} and every result on it? This cannot be undone.')">
+        <button class="link bad">Delete input</button>
+      </form>
     </div>
-    {% if info %}
-    {% if info.crlf %}<p class="bad">Has Windows (CRLF) line endings.</p>{% endif %}
+  </div>
+  {% if info %}
+  <div class="muted">{{ info.bytes }} bytes · {{ info.lines }} line{{ "s" if info.lines != 1 }} · sha256 <code>{{ row.input_sha256[:12] }}</code></div>
+  {% if info.crlf %}<p class="bad">Has Windows (CRLF) line endings.</p>{% endif %}
+  <details>
+    <summary>Preview input and answer</summary>
     <pre>{% for line in info.preview %}{{ line }}
 {% endfor %}{% if info.more_lines %}… {{ info.more_lines }} more line{{ "s" if info.more_lines != 1 }}{% endif %}</pre>
     <p>Expected answer: <code>{{ info.expected }}</code></p>
-    {% else %}<p class="bad">The input file is missing.</p>{% endif %}
-    <details><summary>Edit</summary>
-      <div class="limits">
-        <label>Role <select name="kind">
-          <option value="official" {% if row.timed %}selected{% endif %}>timed</option>
-          <option value="generality" {% if not row.timed %}selected{% endif %}>check only</option></select></label>
-      </div>
+  </details>
+  {% else %}<p class="bad">The input file is missing.</p>{% endif %}
+  <details>
+    <summary>Edit input</summary>
+    <form method="post" action="/admin/puzzles/{{ puzzle.id }}/inputs/{{ row.id }}" enctype="multipart/form-data">
+      <label>Role <select name="kind">
+        <option value="official" {% if row.timed %}selected{% endif %}>timed</option>
+        <option value="generality" {% if not row.timed %}selected{% endif %}>check only</option></select></label>
       <label>Note for participants <input type="text" name="note" value="{{ row.note or '' }}" maxlength="200" placeholder="e.g. ~50 MB, generated"></label>
       <label>Replace input file <input type="file" name="input"></label>
       <label>Replace expected answer: file <input type="file" name="expected"> or text <input type="text" name="expected_text"></label>
       <p class="muted">You can replace just one part. Results measured against an older file or answer stop counting
         until they're rerun. Changing the role reruns every version on this input.</p>
       <div class="actions"><button>Save input</button></div>
-    </details>
-  </form>
+    </form>
+  </details>
   <details>
     <summary>Rename input</summary>
     <form method="post" action="/admin/puzzles/{{ puzzle.id }}/inputs/{{ row.id }}">
@@ -68,15 +83,7 @@
       <div class="actions"><button>Save name</button></div>
     </form>
   </details>
-  <div class="actions">
-    <form method="post" action="/admin/puzzles/{{ puzzle.id }}/inputs/{{ row.id }}/rerun" class="inline"
-          onsubmit="return confirm('Run every version of {{ puzzle.title }} on {{ row.label }} again?')">
-      <button class="button secondary">Rerun on this input</button></form>
-    <form method="post" action="/admin/puzzles/{{ puzzle.id }}/inputs/{{ row.id }}/delete" class="inline"
-          onsubmit="return confirm('Delete the input {{ row.label }} and every result on it? This cannot be undone.')">
-      <button class="danger">Delete input</button></form>
-  </div>
-</div>
+</article>
 {% else %}
 <p class="bad">No inputs yet, so nobody can submit.</p>
 {% endfor %}
@@ -94,14 +101,12 @@
   <div class="actions"><button>Add input</button></div>
 </form>
 
-<div class="card">
-  <strong>Submissions</strong>
-  <p>{{ submissions }} submission version{{ "s" if submissions != 1 }}{% if stale %}, <span class="bad">{{ stale }} measured against an older input</span>{% endif %}.</p>
-  <div class="actions">
-    <form method="post" action="/admin/puzzles/{{ puzzle.id }}/rerun" class="inline"
-          onsubmit="return confirm('Queue a rerun of every submission for {{ puzzle.title }} on every input?')">
-      <button>Rerun all submissions</button>
-    </form>
-  </div>
+<div class="section-head">
+  <h3>Submissions</h3>
+  <form method="post" action="/admin/puzzles/{{ puzzle.id }}/rerun" class="inline"
+        onsubmit="return confirm('Queue a rerun of every submission for {{ puzzle.title }} on every input?')">
+    <button class="link">Rerun all submissions</button>
+  </form>
 </div>
+<p class="muted">{{ submissions }} submission version{{ "s" if submissions != 1 }}{% if stale %}, <span class="bad">{{ stale }} measured against an older input</span>{% endif %}.</p>
 {% endblock %}
