@@ -334,7 +334,10 @@ function ignorePatterns(text) {
   <strong>Project layout</strong> <span class="muted">(see the <a href="/rules">rules</a> for everything else)</span>
   <ul>
     <li><code>prepare</code>: how to build, run with Bash as root in an offline VM from a writable copy of your project. Either a script in the project (default <code>prepare.sh</code>) or a command such as <code>make main</code>. Build in place; system packages it installs carry over into the timed runs.</li>
-    <li><code>run</code>: what to time (default <code>run</code>). A path such as <code>bin/main</code>, or a path with arguments such as <code>build/day2 4</code> or <code>./main 4</code>, is executed directly. Anything that needs a shell, such as <code>python3 sol.py</code>, runs through a shell from your project directory. It reads the puzzle input on stdin and prints one line.</li>
+    <li><code>run</code> is the command to benchmark (default <code>run</code>). It reads the puzzle input on stdin and prints one line.
+      A relative executable path such as <code>bin/main</code> runs directly. For simple, unquoted arguments, include a slash in the path, as in <code>./main 4</code>.
+      Commands such as <code>python3 sol.py</code> and commands with shell syntax use a <code>/bin/sh</code> launcher in the prepared project directory.
+      Shell startup counts toward the benchmark. Scripts run directly still use their shebang interpreter.</li>
     <li>Optional <code>submission.toml</code>: <code>prepare = "make main"</code>, <code>run = "bin/main"</code>, <code>language = "C++"</code>, <code>apt = ["clang", "lld", "make"]</code>, <code>ignore = ["bin/"]</code>.</li>
     <li>For folder or loose-file uploads, put configs such as <code>rust.submission.toml</code> and <code>c.submission.toml</code> at the project root. The selected config is uploaded as <code>submission.toml</code>. Archives use <code>submission.toml</code> directly.</li>
     <li><code>category</code> discloses how the code was written: <code>"human"</code> (the default), <code>"ai-assisted"</code> (you wrote it with AI help such as completions, chat or review) or <code>"ai"</code> (an AI wrote most of it). Boards can be filtered by category and by language.</li>

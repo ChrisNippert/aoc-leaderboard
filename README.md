@@ -45,12 +45,24 @@ A project folder or archive with:
 - `prepare.sh`: build script. prog-bench runs it as root in an offline VM
   with `/bench/src`, `/bench/deps` and `/bench/out` as arguments. Packages it
   installs persist into the timed runs.
-- `run`: executable under `/bench/out` that reads stdin and prints the answer.
+- `run`: the command to benchmark. It reads the puzzle input on stdin and prints
+  the answer. The default is the executable `run` under `/bench/out`.
 - Optional `submission.toml`: `prepare`, `run`, `language`, `category`
   (`"human"` by default, `"ai-assisted"` or `"ai"`: how the code was written,
   disclosed by the author; boards filter on it).
 - Optional `downloads.toml`: `apt`, `oci`, `[[files]]` extras for the fetch
   manifest. Lockfile ecosystems (Cargo, npm, NuGet, PyPI) are detected.
+
+### How the run command is executed
+
+- `run = "bin/main"` executes the prepared executable directly. To pass simple,
+  unquoted arguments directly, include a slash in the executable path, as in
+  `run = "./main 4"` or `run = "bin/main --size=4"`.
+- A command like `run = "python3 sol.py"`, or one with quotes, escapes, or shell
+  operators, uses a `/bin/sh` launcher. The launcher changes into the prepared
+  project directory before executing the command. Shell startup counts toward
+  the measured time.
+- Executable scripts still use their shebang interpreter when run directly.
 
 In production the app listens on localhost only, behind oauth2-proxy with
 the GitHub provider, which sets `X-Forwarded-User` to the GitHub login.
