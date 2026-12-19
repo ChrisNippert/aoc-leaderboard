@@ -46,7 +46,7 @@ A project folder or archive with:
   directory is `$SOURCE_DIR`, fetched dependencies are in `$DEPS_DIR`,
   and the writable project copy is `$OUTPUT_DIR`, which is also the working
   directory. Both scripts and inline `prepare` commands receive these environment
-  variables and zero positional arguments.
+  variables.
   Packages installed during preparation persist into the timed runs.
 - `run`: the command to benchmark. It reads the puzzle input on stdin and prints
   the answer. The default is the executable `run` under `/bench/out`.
