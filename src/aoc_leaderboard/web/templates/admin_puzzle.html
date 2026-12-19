@@ -16,7 +16,7 @@
       <option value="1" {% if puzzle.anonymous %}selected{% endif %}>anonymous</option>
     </select>
   </label>
-  <p><button>Save details</button></p>
+  <div class="actions"><button>Save details</button></div>
 </form>
 
 <form method="post" action="/admin/puzzles/{{ puzzle.id }}" class="card">
@@ -24,7 +24,7 @@
   {% include "_limits_fields.html" %}
   <p class="muted">These apply to every input of this puzzle and are shown on its board. Changing them doesn't rerun
     anything; results with a different number of timed runs stop counting until they're rerun.</p>
-  <button>Save limits</button>
+  <div class="actions"><button>Save limits</button></div>
 </form>
 
 <div class="section-head"><h3>Inputs</h3>
@@ -57,7 +57,7 @@
       <label>Replace expected answer: file <input type="file" name="expected"> or text <input type="text" name="expected_text"></label>
       <p class="muted">You can replace just one part. Results measured against an older file or answer stop counting
         until they're rerun. Changing the role reruns every version on this input.</p>
-      <p><button>Save input</button></p>
+      <div class="actions"><button>Save input</button></div>
     </details>
   </form>
   <details>
@@ -65,7 +65,7 @@
     <form method="post" action="/admin/puzzles/{{ puzzle.id }}/inputs/{{ row.id }}">
       <label>Input name <input type="text" name="name" value="{{ row.name or '' }}" maxlength="40" placeholder="e.g. small"></label>
       <p class="muted">Renaming keeps existing results and rankings.</p>
-      <button>Save name</button>
+      <div class="actions"><button>Save name</button></div>
     </form>
   </details>
   <div class="actions">
@@ -91,14 +91,17 @@
   <label>Input file <input type="file" name="input" required></label>
   <label>Expected answer: file <input type="file" name="expected"> or text <input type="text" name="expected_text"></label>
   <p class="muted">Every existing version is queued to run on it.</p>
-  <p><button>Add input</button></p>
+  <div class="actions"><button>Add input</button></div>
 </form>
 
 <div class="card">
   <strong>Submissions</strong>
   <p>{{ submissions }} submission version{{ "s" if submissions != 1 }}{% if stale %}, <span class="bad">{{ stale }} measured against an older input</span>{% endif %}.</p>
-  <form method="post" action="/admin/puzzles/{{ puzzle.id }}/rerun" class="inline"
-        onsubmit="return confirm('Queue a rerun of every submission for {{ puzzle.title }} on every input?')">
-    <button>Rerun all submissions</button></form>
+  <div class="actions">
+    <form method="post" action="/admin/puzzles/{{ puzzle.id }}/rerun" class="inline"
+          onsubmit="return confirm('Queue a rerun of every submission for {{ puzzle.title }} on every input?')">
+      <button>Rerun all submissions</button>
+    </form>
+  </div>
 </div>
 {% endblock %}

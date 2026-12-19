@@ -33,17 +33,17 @@
     <td><a href="/users/{{ u.login|urlencode }}">{{ u.login }}</a>{% if u.profile_public %} <span class="muted">(public)</span>{% endif %}</td><td>{{ u.display_name or "" }}</td>
     <td>{{ "admin" if u.is_admin else "" }}{{ " disabled" if u.disabled }}</td>
     <td>{{ "issued" if u.key_hash else "none" }}</td>
-    <td>
+    <td><div class="actions">
       <form method="post" action="/admin/users/{{ u.id }}/key" class="inline"><button class="link">{{ "new key" if u.key_hash else "issue key" }}</button></form>
       {% if u.id != user.id %}
-      · <form method="post" action="/admin/users/{{ u.id }}/disabled" class="inline">
+      <form method="post" action="/admin/users/{{ u.id }}/disabled" class="inline">
           <input type="hidden" name="disabled" value="{{ '0' if u.disabled else '1' }}">
           <button class="link">{{ "enable" if u.disabled else "disable" }}</button></form>
-      · <form method="post" action="/admin/users/{{ u.id }}/delete" class="inline"
+      <form method="post" action="/admin/users/{{ u.id }}/delete" class="inline"
               onsubmit="return confirm('Delete {{ u.login }} with all their entries, versions and results? This cannot be undone.')">
           <button class="link bad">delete</button></form>
       {% endif %}
-    </td>
+    </div></td>
   </tr>
   {% endfor %}
 </table></div>
@@ -54,7 +54,7 @@
   <label>Display name (optional) <input type="text" name="display_name" maxlength="200"></label>
   <label><input type="checkbox" name="admin" value="1"> Admin</label>
   <p class="muted">Their access key is shown once after you create them.</p>
-  <div class="dialog-actions"><button type="button" class="button secondary" onclick="this.closest('dialog').close()">Cancel</button><button>Create and show key</button></div>
+  <div class="actions dialog-actions"><button type="button" class="button secondary" onclick="this.closest('dialog').close()">Cancel</button><button>Create and show key</button></div>
 </form>
 </dialog>
 

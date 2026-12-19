@@ -31,7 +31,7 @@
   <div class="muted">Folders and loose files don't keep executable bits; your build script runs with Bash either way.
     Files matching <code>ignore</code> in your <code>submission.toml</code>, and {% for d in ignored_dirs %}<code>{{ d }}/</code>{{ ", " if not loop.last }}{% endfor %}, are left out before uploading.</div>
 
-  <p><button type="submit">Submit</button></p>
+  <div class="actions"><button type="submit">Submit</button></div>
 </form>
 <script>
 // Leave ignored files out of folder uploads in the browser, so large build output never gets sent.

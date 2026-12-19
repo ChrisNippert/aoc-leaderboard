@@ -79,20 +79,24 @@
     .fraction > span:first-child { border-bottom: 1px solid currentColor; padding: 0 3px; }
     .sum { display: inline-flex; flex-direction: column; align-items: center; line-height: 1; font-size: 12px; }
     .sum .sigma { font-size: 26px; }
-    .section-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+    .section-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+    .section-head > :last-child:not(:first-child) { margin-inline-start: auto; }
+    .section-head > .actions { margin-top: 0; }
     .section-head h3 { margin: 20px 0 8px; }
     dialog { color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 10px;
              padding: 4px 20px 16px; width: min(520px, calc(100% - 32px)); box-sizing: border-box; }
     dialog::backdrop { background: rgb(0 0 0 / .45); }
     dialog input[type=text] { width: 100%; }
-    .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+    .actions.dialog-actions { margin-top: 16px; }
     button.link.bad { color: var(--bad); }
     .output-head { margin: 12px 0 4px; }
     .limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 16px; }
     input[type=number] { font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--line);
                          border-radius: 6px; padding: 6px 10px; width: 100%; box-sizing: border-box; }
     .input-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
-    .actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-top: 8px; }
+    .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; gap: 4px 12px; margin-top: 8px; }
+    td > .actions { margin-top: 0; }
+    .action-cell { text-align: right; }
     .muted-tag { background: var(--muted); }
     .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
     .tabs a, .tabs strong { padding: 3px 12px; border: 1px solid var(--line); border-radius: 999px; text-decoration: none; }

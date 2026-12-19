@@ -1,7 +1,10 @@
 {% extends "base.html" %}
 {% block title %}{{ puzzle.title }}{% endblock %}
 {% block content %}
-<h2>{{ puzzle.title }}{% if puzzle.subtitle %} <span class="muted">{{ puzzle.subtitle }}</span>{% endif %}</h2>
+<div class="section-head">
+  <h2>{{ puzzle.title }}{% if puzzle.subtitle %} <span class="muted">{{ puzzle.subtitle }}</span>{% endif %}</h2>
+  <a href="/puzzles/{{ puzzle.id }}/submit">Submit</a>
+</div>
 {% if puzzle.description %}<p style="white-space: pre-wrap">{{ puzzle.description|puzzle_description }}</p>{% endif %}
 {% if puzzle.anonymous %}<p class="muted">Anonymous board: other participants' names are hidden.</p>{% endif %}
 {% macro size(n) %}{% if n is none %}?{% elif n < 1024 %}{{ n }} B{% elif n < 1048576 %}{{ "%.1f"|format(n / 1024) }} KiB{% else %}{{ "%.1f"|format(n / 1048576) }} MiB{% endif %}{% endmacro %}
@@ -18,7 +21,6 @@
 <p>
   {% if view == "pb" %}<strong>Personal bests</strong> · <a href="?view=entries{{ keep }}{{ tab_param }}">All entries</a>
   {% else %}<a href="?view=pb{{ keep }}{{ tab_param }}">Personal bests</a> · <strong>All entries</strong>{% endif %}
-  · <a href="/puzzles/{{ puzzle.id }}/submit">Submit</a>
 </p>
 {% set multi = timed|length > 1 %}
 {% if multi %}

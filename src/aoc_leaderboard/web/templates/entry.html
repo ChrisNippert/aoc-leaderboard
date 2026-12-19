@@ -1,21 +1,27 @@
 {% extends "base.html" %}
 {% block title %}{{ entry.name }}{% endblock %}
 {% block content %}
-<h2>{{ entry.name }} <span class="muted">· {{ name.link(entry.user, entry.puzzle) }} · <a href="/puzzles/{{ entry.puzzle.id }}">{{ entry.puzzle.title }}</a></span></h2>
+<div class="section-head">
+  <h2>{{ entry.name }} <span class="muted">· {{ name.link(entry.user, entry.puzzle) }} · <a href="/puzzles/{{ entry.puzzle.id }}">{{ entry.puzzle.title }}</a></span></h2>
+  {% if owner or can_delete %}
+  <div class="actions">
+    {% if owner %}<a href="/puzzles/{{ entry.puzzle_id }}/submit?entry={{ entry.name|urlencode }}">Submit a new version</a>{% endif %}
+    {% if can_delete %}
+    <form method="post" action="/entries/{{ entry.id }}/delete" class="inline"
+          onsubmit="return confirm('Delete the entry {{ entry.name }} and all {{ entry.submissions|length }} version(s)? This cannot be undone.')">
+      <button class="link bad">Delete entry</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
 
 {% if owner %}
-<form method="post" action="/entries/{{ entry.id }}/visibility" class="card">
-  Source is <strong>{{ "public" if entry.source_public else "private" }}</strong>.
+<form method="post" action="/entries/{{ entry.id }}/visibility" class="card section-head">
+  <span>Source is <strong>{{ "public" if entry.source_public else "private" }}</strong>.</span>
   <input type="hidden" name="public" value="{{ '0' if entry.source_public else '1' }}">
-  <button>Make {{ "private" if entry.source_public else "public" }}</button>
-  · <a href="/puzzles/{{ entry.puzzle_id }}/submit?entry={{ entry.name|urlencode }}">Submit a new version</a>
+  <button class="link">Make {{ "private" if entry.source_public else "public" }}</button>
 </form>
-{% endif %}
-
-{% if can_delete %}
-<form method="post" action="/entries/{{ entry.id }}/delete" class="inline"
-      onsubmit="return confirm('Delete the entry {{ entry.name }} and all {{ entry.submissions|length }} version(s)? This cannot be undone.')">
-  <button class="danger">Delete entry</button></form>
 {% endif %}
 
 <h3>Versions</h3>
