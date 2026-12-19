@@ -23,6 +23,9 @@ AOC_RUNNER_CONFIG=runner.toml uv run python -m aoc_leaderboard.runner
 uv run pytest
 ```
 
+The runner holds an idle job claim open for up to 25 seconds. A `204 No Content`
+response means the wait expired without a job.
+
 The schema is created with `create_all` (no migrations yet). After a model
 change in development, move `data/leaderboard.db` aside and restart.
 

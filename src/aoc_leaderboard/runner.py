@@ -40,8 +40,8 @@ class Client:
         self.http = http or httpx.Client(base_url=settings.api_url, timeout=60)
         self.http.headers.update({"Authorization": f"Bearer {settings.token}", "X-Worker": settings.worker})
 
-    def claim(self, info: dict) -> dict | None:
-        response = self.http.post("/v1/claim", json=info)
+    def claim(self, info: dict, wait: float = 0) -> dict | None:
+        response = self.http.post("/v1/claim", params={"wait": wait} if wait else None, json=info)
         response.raise_for_status()
         return None if response.status_code == 204 else response.json()
 
@@ -272,9 +272,9 @@ def execute(settings: RunnerSettings, client: Client, job: dict) -> dict:
         shutil.rmtree(workdir, ignore_errors=True)
 
 
-def run_once(settings: RunnerSettings, client: Client) -> dict | None:
+def run_once(settings: RunnerSettings, client: Client, *, claim_wait: float = 0) -> dict | None:
     job = client.claim({"runner_version": VERSION, "bench_command": settings.bench_command,
-                        "local": settings.bench_local})
+                        "local": settings.bench_local}, wait=claim_wait)
     if job is None:
         return None
     try:
@@ -306,7 +306,7 @@ def main() -> None:
     backoff = settings.poll_seconds
     while True:
         try:
-            outcome = run_once(settings, client)
+            outcome = run_once(settings, client, claim_wait=0 if args.once else 25)
             backoff = settings.poll_seconds
         except httpx.HTTPError as error:
             # Tunnel down or cloud unreachable: retry with backoff, up to 5 minutes.

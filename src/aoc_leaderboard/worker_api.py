@@ -6,14 +6,17 @@ Run with: AOC_LB_CONFIG=config.toml uv run uvicorn --factory aoc_leaderboard.wor
           --host 127.0.0.1 --port 9001
 """
 
+import asyncio
 import hmac
 import re
+from time import monotonic
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from .config import Settings, load_settings
 from .db import init_db, make_engine
@@ -66,9 +69,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(409, "job is not leased to this worker")
         return job
 
-    @app.post("/v1/claim")
-    def claim_job(info: dict | None = None, worker: str = Depends(worker_dep),
-                  session: Session = Depends(session_dep)):
+    def try_claim(worker: str, info: dict | None, session: Session):
         if info:
             row = session.scalar(select(Worker).where(Worker.name == worker))
             row.info = {str(k)[:50]: str(v)[:500] for k, v in list(info.items())[:20]}
@@ -77,7 +78,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         release_held(session, settings.max_queued_per_user)
         job = claim(session, worker, settings.lease_seconds)
         if job is None:
-            return Response(status_code=204)
+            return None
         submission, puzzle_input = job.submission, job.input
         puzzle = submission.entry.puzzle
         manifest = fetch_manifest.render_manifest(submission.manifest) if submission.manifest else None
@@ -98,6 +99,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "input": {"id": puzzle_input.id, "name": puzzle_input.label, "input_sha256": puzzle_input.input_sha256,
                       "expected_sha256": puzzle_input.expected_sha256},
         }
+
+    @app.post("/v1/claim")
+    async def claim_job(request: Request, info: dict | None = None, wait: float = Query(0, ge=0, le=30),
+                        worker: str = Depends(worker_dep)):
+        def attempt(info):
+            with maker() as session:
+                return try_claim(worker, info, session)
+
+        deadline = monotonic() + wait
+        job = await run_in_threadpool(attempt, info)
+        while job is None and (remaining := deadline - monotonic()) > 0:
+            # The web app writes to the shared database in a separate process.
+            await asyncio.sleep(min(1, remaining))
+            if await request.is_disconnected():
+                break
+            job = await run_in_threadpool(attempt, None)
+        return job if job is not None else Response(status_code=204)
 
     @app.get("/v1/blobs/{tree_hash}")
     def blob(tree_hash: str, worker: str = Depends(worker_dep)):

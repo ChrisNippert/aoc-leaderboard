@@ -159,6 +159,36 @@ def test_worker_api_auth_and_leases(env):
     assert api.post(f"/v1/jobs/{job['job_id']}/result", headers=auth, json={"status": "ok"}).status_code == 409
 
 
+def test_worker_claim_waits_for_new_submissions(env, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    _, settings, _, client, api = env
+    add_puzzle(client)
+    auth = {"X-Worker": "home", "Authorization": f"Bearer {TOKEN}"}
+    assert api.post("/v1/claim?wait=0.01", headers=auth).status_code == 204
+    initial_miss = Event()
+    claim = worker_api.claim
+
+    def signal_empty(*args):
+        job = claim(*args)
+        if job is None:
+            initial_miss.set()
+        return job
+
+    monkeypatch.setattr(worker_api, "claim", signal_empty)
+    worker = runner.Client(settings, http=api)
+    with ThreadPoolExecutor(max_workers=1) as threads:
+        pending = threads.submit(worker.claim, {"runner_version": "test"}, 5)
+        assert initial_miss.wait(3)
+        assert not pending.done()
+        assert submit(client, "alice", "new", project()).status_code == 303
+        assert submit(client, "bob", "other", project()).status_code == 303
+        assert pending.result(timeout=5)["job_id"] == 1
+    assert worker.claim({})["job_id"] == 2
+    assert worker.claim({}) is None
+
+
 def test_source_visibility(env):
     settings, rs, app, client, api = env
     add_puzzle(client)
