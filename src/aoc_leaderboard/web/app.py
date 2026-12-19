@@ -296,7 +296,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             request, "puzzle.html", user, puzzle=puzzle, view=view, only=only, by=by,
             languages=boards.languages(session, puzzle), timed=timed, tab=tab,
             limits=puzzle_limits(puzzle), sizes={i.id: input_size(i) for i in puzzle.inputs},
-            rows=boards.board(session, puzzle, settings.runs, view, only, by, tab.id if tab else None)), only, by)
+            rows=boards.board(session, puzzle, settings.runs, view, only, by, tab.id if tab else None),
+            timed_out=boards.timed_out_submissions(session, puzzle, settings.runs, only)), only, by)
 
     def puzzle_limits(puzzle: Puzzle) -> dict:
         """The limits that apply to a puzzle: its own, else the site defaults (None: the worker's)."""

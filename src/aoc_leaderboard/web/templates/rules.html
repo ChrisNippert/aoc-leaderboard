@@ -96,7 +96,8 @@ source   = ["main.cpp"]               # files counted for code size</code></pre>
 <ul>
   <li>Upload: {{ max_upload_mib }} MiB and {{ max_files }} files, after ignored files are left out.</li>
   <li>Build: 300 seconds. Each dependency download: 300 seconds.</li>
-  <li>Each run: 60 seconds. Hitting the limit is a disqualification.</li>
+  <li>Each run: 60 seconds. If a submission times out on some inputs and passes the others, the puzzle board
+    shows any completed timings in a separate, unranked section.</li>
   <li>A puzzle can set its own build and run time limits and number of runs. Its page shows the ones that apply.</li>
   <li>Output: 1 MB on stdout.</li>
 </ul>

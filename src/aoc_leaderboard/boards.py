@@ -140,17 +140,19 @@ class Filter:
             and (not self.category or submission.category == self.category)
 
 
+def _puzzle_submissions(puzzle: Puzzle):
+    return (select(Submission).join(Entry).where(Entry.puzzle_id == puzzle.id)
+            .options(selectinload(Submission.jobs).selectinload(Job.result).selectinload(Result.samples),
+                     selectinload(Submission.entry).selectinload(Entry.user),
+                     selectinload(Submission.entry).selectinload(Entry.puzzle).selectinload(Puzzle.inputs)))
+
+
 def scored_submissions(session: Session, puzzle: Puzzle, runs: int, only: Filter = Filter(),
                        input_id: int | None = None) -> list[Scored]:
     """Every passing submission the filter keeps, scored on the puzzle's timed inputs. With one timed
     input (or `input_id` naming one) scores are that input's time and memory; with several they are
     geometric mean ratios to the best among these submissions on each input."""
-    submissions = session.scalars(
-        select(Submission).join(Entry).where(Entry.puzzle_id == puzzle.id)
-        .options(selectinload(Submission.jobs).selectinload(Job.result).selectinload(Result.samples),
-                 selectinload(Submission.entry).selectinload(Entry.user),
-                 selectinload(Submission.entry).selectinload(Entry.puzzle).selectinload(Puzzle.inputs))
-    ).all()
+    submissions = session.scalars(_puzzle_submissions(puzzle)).all()
     passing = []
     for submission in submissions:
         if not only.matches(submission):
@@ -177,6 +179,29 @@ def scored_submissions(session: Session, puzzle: Puzzle, runs: int, only: Filter
             if best_memory and all(o.memory is not None for o in timed) else None
         scored.append(Scored(s, result, time, memory, timed, multi=True))
     return scored
+
+
+@dataclass
+class TimedOutSubmission:
+    submission: Submission
+    timed: dict[int, Outcome]
+    timeouts: list[PuzzleInput]
+
+
+def timed_out_submissions(session: Session, puzzle: Puzzle, runs: int, only: Filter) -> list[TimedOutSubmission]:
+    """Show completed timings for current submissions whose only failures are timeouts."""
+    query = (_puzzle_submissions(puzzle)
+             .where(Submission.jobs.any(Job.result.has(Result.status == "timeout")))
+             .order_by(Submission.created_at.desc(), Submission.id.desc()))
+    rows = []
+    for submission in session.scalars(query):
+        if not only.matches(submission):
+            continue
+        found = outcomes(submission, runs)
+        timeouts = [o.input for o in found if o.status == "timeout"]
+        if timeouts and any(o.time is not None for o in found) and all(o.status in ("ok", "timeout") for o in found):
+            rows.append(TimedOutSubmission(submission, {o.input.id: o for o in found if o.input.timed}, timeouts))
+    return rows
 
 
 def best_by(scored: list[Scored], key, metric: str = "time") -> dict:

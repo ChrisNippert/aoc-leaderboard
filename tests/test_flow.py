@@ -38,7 +38,12 @@ FAKE_BENCH = textwrap.dedent("""\
     base = int((project / "speed").read_text()) if (project / "speed").exists() else 1000
     # Optional extra time per input byte, so solutions can differ by input size.
     base += size * int((project / "per_byte").read_text()) if (project / "per_byte").exists() else 0
-    status = "wrong_output" if mode == "wrong" or (mode == "wrong-big" and size > 6) else "ok"
+    if mode == "wrong" or (mode == "wrong-big" and size > 6) or (mode == "mixed-failure" and size == 6):
+        status = "wrong_output"
+    elif mode == "timeout" or (mode in ("timeout-big", "mixed-failure") and size > 6):
+        status = "timeout"
+    else:
+        status = "ok"
     rss = int((project / "memory").read_text()) if (project / "memory").exists() else 100
     run = lambda i: {"status": "ok", "wall_time_ns": base + i, "rusage": {"user_time_ns": base, "max_rss_kib": rss + i % 2},
                      "host": {"wall_time_ns": base * 1000}}
@@ -848,6 +853,34 @@ def test_several_inputs_rank_by_geometric_mean_with_tabs(env):
     assert "<strong>large</strong>" in tab and "×" not in tab.split("<table>")[1].split("</table>")[0]
     detail = client.get("/submissions/1", headers=as_user("alice")).text
     assert "overall" in detail and "large" in detail
+
+
+def test_puzzle_board_shows_completed_timings_for_timeouts(env):
+    from aoc_leaderboard.models import Puzzle
+
+    _, rs, app, client, api = env
+    add_puzzle(client)
+    add_input(client, "large", b"1 2 3\n" * 10)
+    add_input(client, "edge", b"1 2 3\n" * 3, kind="generality")
+    for user, entry, mode in (
+        ("alice", "complete-case", "ok"), ("bob", "partial-case", "timeout-big"),
+        ("carol", "incorrect-case", "wrong-big"), ("dan", "no-timings-case", "timeout"),
+        ("eve", "mixed-case", "mixed-failure"),
+    ):
+        assert submit(client, user, entry, project(mode=mode)).status_code == 303
+    drain(rs, api)
+    viewer = as_user("alice")
+    page = client.get("/puzzles/1", headers=viewer).text
+    ranked, partial = page.split("<h3>Submissions with timeouts</h3>")
+    assert "complete-case" in ranked and "partial-case" not in ranked
+    assert "partial-case" in partial and "1.001 µs" in partial and "large, edge" in partial
+    assert "incorrect-case" not in page and "mixed-case" not in page and "no-timings-case" not in page
+    assert "partial-case" not in client.get("/", headers=viewer).text
+    with app.state.sessionmaker() as session:
+        large = session.get(Puzzle, 1).timed_inputs[1].id
+    tab = client.get(f"/puzzles/1?input={large}&view=entries&by=memory", headers=viewer).text
+    assert 'large (peak RAM)' in tab and '<td class="num">Timeout</td>' in tab
+    assert "partial-case" not in client.get("/puzzles/1?language=Rust", headers=viewer).text
 
 
 def test_check_only_input_must_pass_and_is_run_once(env):
