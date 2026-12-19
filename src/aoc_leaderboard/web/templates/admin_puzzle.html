@@ -68,7 +68,7 @@
       <button>Save name</button>
     </form>
   </details>
-  <div class="input-actions">
+  <div class="actions">
     <form method="post" action="/admin/puzzles/{{ puzzle.id }}/inputs/{{ row.id }}/rerun" class="inline"
           onsubmit="return confirm('Run every version of {{ puzzle.title }} on {{ row.label }} again?')">
       <button class="button secondary">Rerun on this input</button></form>

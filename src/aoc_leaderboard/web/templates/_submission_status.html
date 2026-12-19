@@ -63,19 +63,22 @@
     No result yet.
   {% endif %}
   <div class="muted">Language: {{ submission.language or "?" }} · category: {{ categories.get(submission.category, submission.category) }} · build <code>{{ submission.prepare_script }}</code> · run <code>{{ submission.run_path }}</code> · tree {{ submission.tree_hash[:12] }}</div>
-  <div style="margin-top:8px">
-  {% if not busy and ((result and result.status != "ok") or (job and job.state == "failed")) %}
-  <a class="button" href="/puzzles/{{ entry.puzzle_id }}/submit{% if user.id == entry.user_id %}?entry={{ entry.name|urlencode }}{% endif %}">Submit again</a>
+  {% set can_retry = not busy and ((result and result.status != "ok") or (job and job.state == "failed")) %}
+  {% if can_retry or can_rerun or can_delete %}
+  <div class="actions">
+  {% if can_retry %}
+  <a href="/puzzles/{{ entry.puzzle_id }}/submit{% if user.id == entry.user_id %}?entry={{ entry.name|urlencode }}{% endif %}">Submit again</a>
   {% endif %}
   {% if can_rerun %}
-  <form method="post" action="/admin/submissions/{{ submission.id }}/rerun" class="inline"><button>Rerun</button></form>
+  <form method="post" action="/admin/submissions/{{ submission.id }}/rerun" class="inline"><button class="link">Rerun</button></form>
   {% endif %}
   {% if can_delete %}
   <form method="post" action="/submissions/{{ submission.id }}/delete" class="inline"
         onsubmit="return confirm('Delete v{{ submission.version }} of {{ entry.name }}? Its results are removed from the leaderboard. This cannot be undone.')">
-    <button class="danger">Delete this version</button></form>
+    <button class="link bad">Delete this version</button></form>
   {% endif %}
   </div>
+  {% endif %}
 </div>
 
 {% set measured = outcomes|selectattr("result")|list %}
