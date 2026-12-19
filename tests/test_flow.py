@@ -348,7 +348,8 @@ def test_prepare_wrapper_builds_in_a_copy(env, tmp_path):
     out.mkdir()
     src.mkdir()
     (src / "main.c").write_text("source\n")
-    (src / "my build.sh").write_text('mkdir -p bin && cp main.c bin/main && echo "args $1 $2 $3 cwd $PWD"\n')
+    (src / "my build.sh").write_text('mkdir -p bin && cp main.c bin/main\n'
+                                   'echo "args $# $1 $2 deps $DEPS_DIR cwd $PWD"\n')
     script, run = runner.add_prepare_wrapper(src, "my build.sh", "bin/main")
     assert run == ("bin/main", [])
     src.chmod(0o555)  # the source is read-only during preparation
@@ -357,7 +358,7 @@ def test_prepare_wrapper_builds_in_a_copy(env, tmp_path):
                                 capture_output=True, text=True, check=True).stdout
     finally:
         src.chmod(0o755)
-    assert result.strip().splitlines()[-1] == f"args {src} {deps} {out} cwd {out}"
+    assert result.strip().splitlines()[-1] == f"args 2 {src} {out} deps {deps} cwd {out}"
     assert (out / "bin" / "main").read_text() == "source\n" and not (out / script).exists()
 
 
@@ -408,7 +409,8 @@ def test_prepare_as_command_and_run_as_command(env, tmp_path):
     import subprocess
 
     makefile = "main:\n\tmkdir -p bin && printf '#!/bin/sh\\necho \"hi $$1 from $$(basename $$PWD)\"\\n' > bin/main\n"
-    out, target, log = run_wrapper(tmp_path, {"makefile": makefile}, "make main", "./bin/main --fast | cat")
+    prepare = 'test "$#" -eq 2 && test "$2" = "$PWD" && test -d "$DEPS_DIR/deb" && make main'
+    out, target, log = run_wrapper(tmp_path, {"makefile": makefile}, prepare, "./bin/main --fast | cat")
     assert target == (".aoc-run", [])
     (out / "bin" / "main").chmod(0o755)
     # The launcher cds into the project copy and execs the command, wherever it's started from.

@@ -48,11 +48,11 @@ def prepare_script(project: Path, prepare: str) -> str | None:
 
 
 def prepare_invocation(project: Path, prepare: str) -> str:
-    """Bash line (run from the project copy) that performs the build with $src $deps $out as $1..$3."""
+    """Build from the project copy with the source and output paths as arguments."""
     script = prepare_script(project, prepare)
     if script is not None:
-        return f'/bin/bash ./{shlex.quote(script)} "$src" "$deps" "$out"'
-    return f'/bin/bash -c {shlex.quote(prepare)} aoc-prepare "$src" "$deps" "$out"'
+        return f'/bin/bash ./{shlex.quote(script)} "$src" "$out"'
+    return f'/bin/bash -c {shlex.quote(prepare)} aoc-prepare "$src" "$out"'
 
 
 def direct_run(run: str) -> tuple[str, list[str]] | None:

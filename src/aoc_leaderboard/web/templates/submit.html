@@ -333,7 +333,10 @@ function ignorePatterns(text) {
 <div class="card">
   <strong>Project layout</strong> <span class="muted">(see the <a href="/rules">rules</a> for everything else)</span>
   <ul>
-    <li><code>prepare</code>: how to build, run with Bash as root in an offline VM from a writable copy of your project. Either a script in the project (default <code>prepare.sh</code>) or a command such as <code>make main</code>. Build in place; system packages it installs carry over into the timed runs.</li>
+    <li><code>prepare</code> is the build script (default <code>prepare.sh</code>) or a command such as <code>make main</code>.
+      It runs with Bash as root in an offline VM from a writable copy of your project. The source directory is <code>$1</code>,
+      the output directory is <code>$2</code>, and fetched dependencies are in <code>$DEPS_DIR</code>.
+      Build in place. System packages installed during preparation carry over into the timed runs.</li>
     <li><code>run</code> is the command to benchmark (default <code>run</code>). It reads the puzzle input on stdin and prints one line.
       A relative executable path such as <code>bin/main</code> runs directly. For simple, unquoted arguments, include a slash in the path, as in <code>./main 4</code>.
       Commands such as <code>python3 sol.py</code> and commands with shell syntax use a <code>/bin/sh</code> launcher in the prepared project directory.
@@ -342,7 +345,8 @@ function ignorePatterns(text) {
     <li>For folder or loose-file uploads, put configs such as <code>rust.submission.toml</code> and <code>c.submission.toml</code> at the project root. The selected config is uploaded as <code>submission.toml</code>. Archives use <code>submission.toml</code> directly.</li>
     <li><code>category</code> discloses how the code was written: <code>"human"</code> (the default), <code>"ai-assisted"</code> (you wrote it with AI help such as completions, chat or review) or <code>"ai"</code> (an AI wrote most of it). Boards can be filtered by category and by language.</li>
     <li><code>source</code>: the files that make up your solution, for code-size ranking, e.g. <code>source = ["main_best.cpp"]</code> (paths or patterns such as <code>"src/*.rs"</code>). Without it, every source file in your language counts.</li>
-    <li><code>apt</code> packages (and their dependencies) are downloaded and installed before your build script runs. Lockfile dependencies (Cargo.lock, package-lock.json, packages.lock.json, hashed requirements.txt) are fetched too, into the directory given as <code>$2</code>.</li>
+    <li><code>apt</code> packages and their dependencies are downloaded and installed before your build script runs.
+      Lockfile dependencies (Cargo.lock, package-lock.json, packages.lock.json, hashed requirements.txt) are fetched into <code>$DEPS_DIR</code>.</li>
     <li>Don't upload compiled binaries; everything is built from source on the worker.</li>
   </ul>
 </div>

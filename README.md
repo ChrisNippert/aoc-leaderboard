@@ -42,9 +42,11 @@ benchmark machine and pulls jobs through an SSH tunnel it opens itself. See
 
 A project folder or archive with:
 
-- `prepare.sh`: build script. prog-bench runs it as root in an offline VM
-  with `/bench/src`, `/bench/deps` and `/bench/out` as arguments. Packages it
-  installs persist into the timed runs.
+- `prepare.sh`: build script, run with Bash as root in an offline VM. The source
+  directory is `$1` and the writable output directory is `$2`. Fetched
+  dependencies are available in `$DEPS_DIR` (normally `/bench/deps`). The
+  same arguments and environment apply to an inline `prepare` command.
+  Packages installed during preparation persist into the timed runs.
 - `run`: the command to benchmark. It reads the puzzle input on stdin and prints
   the answer. The default is the executable `run` under `/bench/out`.
 - Optional `submission.toml`: `prepare`, `run`, `language`, `category`
