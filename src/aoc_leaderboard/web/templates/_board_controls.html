@@ -1,0 +1,73 @@
+<script id="board-views" type="application/json">{{ board_views|tojson }}</script>
+<script>
+  (() => {
+    const form = document.getElementById("board-filters");
+    const board = document.getElementById("leaderboard");
+    const results = document.getElementById("board-results");
+    const reset = form.querySelector("[data-board-reset]");
+    const note = form.querySelector("[data-board-filter-note]");
+    const data = JSON.parse(document.getElementById("board-views").textContent);
+    const variants = new Map(data.states.map(([language, category, by, index]) =>
+      [JSON.stringify([language, category, by]), index]
+    ));
+    const defaults = { language: "", category: {{ default_category|tojson }}, by: "time" };
+    const fields = Object.keys(defaults);
+    const readFilters = () => fields.map(key => form.elements[key].value);
+    const readInput = () => form.elements.namedItem("input")?.value || "0";
+    let visible = variants.get(JSON.stringify(readFilters()));
+
+    function setInput(url, input) {
+      if (input === "0") url.searchParams.delete("input");
+      else url.searchParams.set("input", input);
+    }
+
+    function setFilter(url, key) {
+      const value = form.elements[key].value;
+      if (value === defaults[key]) url.searchParams.delete(key);
+      else url.searchParams.set(key, value);
+    }
+
+    function update(changed = []) {
+      const filters = readFilters();
+      const input = readInput();
+      const index = variants.get(JSON.stringify(filters)) ?? variants.get(JSON.stringify([null, null, filters[2]]));
+      if (index === undefined) return false;
+      if (index !== visible) {
+        results.innerHTML = data.fragments[index];
+        visible = index;
+      }
+      for (const panel of results.querySelectorAll("[data-input-panel]")) {
+        panel.hidden = panel.dataset.inputPanel !== input;
+      }
+
+      const url = new URL(location.href);
+      for (const key of changed) {
+        if (key === "input") setInput(url, input);
+        else if (fields.includes(key)) setFilter(url, key);
+      }
+      if (url.href !== location.href) history.replaceState(history.state, "", url);
+      for (const link of board.querySelectorAll("[data-board-view]")) {
+        const target = new URL(link.href);
+        for (const key of fields) setFilter(target, key);
+        setInput(target, input);
+        link.href = target.href;
+      }
+      const resetUrl = new URL(reset.href);
+      setInput(resetUrl, input);
+      reset.href = resetUrl.href;
+      reset.hidden = note.hidden = fields.every((key, i) => filters[i] === defaults[key]);
+      return true;
+    }
+
+    form.addEventListener("change", event => update([event.target.name]));
+    form.addEventListener("submit", event => {
+      if (update()) event.preventDefault();
+    });
+    reset.addEventListener("click", event => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      for (const key of fields) form.elements[key].value = defaults[key];
+      if (update(fields)) event.preventDefault();
+    });
+    form.querySelector('button[type="submit"]').hidden = true;
+  })();
+</script>

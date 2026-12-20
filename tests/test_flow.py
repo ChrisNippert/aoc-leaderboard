@@ -629,6 +629,8 @@ def test_lone_archive_and_loose_files(env):
 
 
 def test_category_and_language_filters(env):
+    import json
+
     from aoc_leaderboard import boards
     from aoc_leaderboard.models import Submission
 
@@ -638,6 +640,7 @@ def test_category_and_language_filters(env):
     assert "category must be one of" in submit(client, "alice", "x", bad).text
     submit(client, "alice", "x", project(**{"submission.toml": 'category = "ai"\nlanguage = "Rust"\n'}))
     submit(client, "bob", "y", project())
+    drain(rs, api)
     with app.state.sessionmaker() as session:
         categories = {s.entry.user.login: (s.category, s.language) for s in session.query(Submission)}
         assert categories["alice"] == ("ai", "Rust") and categories["bob"][0] == "human"
@@ -648,10 +651,17 @@ def test_category_and_language_filters(env):
     page = client.get("/puzzles/1?category=ai&language=Rust", headers=as_user("bob")).text
     assert 'value="ai" selected' in page and "Ranks are among the shown submissions only" in page
     assert page.index('value="human"') < page.index('value="ai-assisted"') < page.index('value="all"')
-    assert 'hx-get="/puzzles/1"' in page and 'hx-select="#leaderboard"' in page
-    assert 'hx-trigger="change, submit"' in page and 'hx-push-url="true"' in page
+    assert '<form method="get" class="filters" id="board-filters">' in page
     index = client.get("/?category=human", headers=as_user("bob")).text
-    assert 'hx-get="/"' in index and 'id="leaderboard"' in index
+    for document in (page, index):
+        data = json.loads(document.split('<script id="board-views" type="application/json">')[1].split("</script>")[0])
+        fragments = {(language, category, metric): data["fragments"][offset]
+                     for language, category, metric, offset in data["states"]}
+        rust = fragments["Rust", "ai", "memory"]
+        assert "alice" in rust and "bob" not in rust
+        human = fragments["", "human", "size"]
+        assert "bob" in human and "alice" not in human
+        assert "alice" not in fragments[None, None, "time"]
     assert client.get("/?category=nonsense", headers=as_user("bob")).status_code == 200
 
 
@@ -849,8 +859,18 @@ def test_several_inputs_rank_by_geometric_mean_with_tabs(env):
         assert [row.user for _, row in boards.board(session, puzzle, settings.runs, input_id=large.id)] == ["bob", "alice"]
     page = client.get("/puzzles/1", headers=as_user("bob")).text
     assert "Overall" in page and "×1.9" in page and "large note" in page and "large" in page
+    assert 'type="radio" id="filter-input-overall" name="input" value="0" checked' in page
+    assert '<div data-input-panel="0">' in page
+    assert f'<div data-input-panel="{large.id}" hidden>' in page
     tab = client.get(f"/puzzles/1?input={large.id}", headers=as_user("bob")).text
-    assert "<strong>large</strong>" in tab and "×" not in tab.split("<table>")[1].split("</table>")[0]
+    assert f'type="radio" id="filter-input-{large.id}" name="input" value="{large.id}" checked' in tab
+    assert 'id="filter-input-overall" name="input" value="0" checked' not in tab
+    assert f'<div data-input-panel="{large.id}">' in tab
+    assert '<div data-input-panel="0" hidden>' in tab
+    assert "×" not in tab.split("<table>")[1].split("</table>")[0]
+    overall = client.get("/puzzles/1?input=0&by=memory", headers=as_user("bob")).text
+    assert 'id="filter-input-overall" name="input" value="0" checked' in overall
+    assert 'value="memory" selected' in overall
     detail = client.get("/submissions/1", headers=as_user("alice")).text
     assert "overall" in detail and "large" in detail
 
@@ -871,7 +891,7 @@ def test_puzzle_board_shows_completed_timings_for_timeouts(env):
     drain(rs, api)
     viewer = as_user("alice")
     page = client.get("/puzzles/1", headers=viewer).text
-    ranked, partial = page.split("<h3>Submissions with timeouts</h3>")
+    ranked, partial = page.split("<h3>Submissions with timeouts</h3>", 1)
     assert "complete-case" in ranked and "partial-case" not in ranked
     assert "partial-case" in partial and "1.001 µs" in partial and "large, edge" in partial
     assert "incorrect-case" not in page and "mixed-case" not in page and "no-timings-case" not in page
@@ -880,7 +900,8 @@ def test_puzzle_board_shows_completed_timings_for_timeouts(env):
         large = session.get(Puzzle, 1).timed_inputs[1].id
     tab = client.get(f"/puzzles/1?input={large}&view=entries&by=memory", headers=viewer).text
     assert 'large (peak RAM)' in tab and '<td class="num">Timeout</td>' in tab
-    assert "partial-case" not in client.get("/puzzles/1?language=Rust", headers=viewer).text
+    filtered = client.get("/puzzles/1?language=Rust", headers=viewer).text
+    assert "partial-case" not in filtered.split('<script id="board-views"', 1)[0]
 
 
 def test_check_only_input_must_pass_and_is_run_once(env):
@@ -1036,23 +1057,21 @@ def test_boards_default_to_human_entries(env):
     assert ">alice<" in client.get("/puzzles/1?category=ai", headers=as_user("bob")).text
 
 
-def test_filters_follow_you_around(env):
-    from fastapi.testclient import TestClient
-
-    settings, rs, app, client, api = env
+def test_filters_stay_on_the_board_in_the_url(env):
+    _, _, _, client, _ = env
     add_puzzle(client)
     add_puzzle(client, "1-2")
-    client = TestClient(app, base_url="https://testserver")  # the filter cookie is HTTPS-only
-    r = client.get("/puzzles/1?category=all&by=memory", headers=as_user("bob"))
-    assert r.status_code == 200 and 'value="all" selected' in r.text
-    # Another board and the front page, opened without filters, redirect to the remembered ones.
-    r = client.get("/puzzles/2", headers=as_user("bob"), follow_redirects=False)
-    assert r.status_code == 303 and "category=all" in r.headers["location"] and "by=memory" in r.headers["location"]
-    r = client.get("/?", headers=as_user("bob"), follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"].startswith("/?")
-    page = client.get("/puzzles/2?view=entries", headers=as_user("bob"), follow_redirects=False)
-    assert page.status_code == 303 and "view=entries" in page.headers["location"]
-    assert "reset filters" in client.get("/puzzles/2", headers=as_user("bob")).text
-    # Resetting forgets them.
-    client.get("/puzzles/2?category=human", headers=as_user("bob"))
-    assert client.get("/puzzles/1", headers=as_user("bob"), follow_redirects=False).status_code == 200
+    client.cookies.set("board_filters", "category=all&by=memory")
+    viewer = as_user("bob")
+    filtered = client.get("/puzzles/1?category=all&by=memory", headers=viewer, follow_redirects=False)
+    assert filtered.status_code == 200
+    assert 'value="all" selected' in filtered.text and 'value="memory" selected' in filtered.text
+    assert 'href="?view=entries&amp;category=all&amp;by=memory"' in filtered.text
+    assert "board_filters" not in filtered.headers.get("set-cookie", "")
+    for path in ("/", "/puzzles/2", "/puzzles/2?view=entries"):
+        page = client.get(path, headers=viewer, follow_redirects=False)
+        assert page.status_code == 200
+        assert 'value="human" selected' in page.text and 'value="time" selected' in page.text
+    index = client.get("/?category=all&by=memory", headers=viewer).text
+    assert 'href="/puzzles/1">1-1</a>' in index
+    assert 'href="/puzzles/2">1-2</a>' in index

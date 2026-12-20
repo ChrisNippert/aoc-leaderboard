@@ -1,0 +1,10 @@
+{% set multi = timed|length > 1 %}
+{% set active_panel = tab.id if tab else 0 %}
+{% set input_panels = [none] + timed if multi else [none] %}
+{% for panel_input in [tab] + (input_panels|reject("equalto", tab)|list) %}
+{% set panel_id = panel_input.id if panel_input else 0 %}
+{% set rows = panels[panel_id] %}
+<div data-input-panel="{{ panel_id }}"{% if panel_id != active_panel %} hidden{% endif %}>
+  {% include "_puzzle_board_panel.html" %}
+</div>
+{% endfor %}

@@ -1,0 +1,62 @@
+{% set combined = multi and not panel_input %}
+{% if rows %}
+<div class="scroll"><table>
+  {% macro head(key, label) %}<th class="num">{% if by == key %}<strong>{{ label }} ▲</strong>{% else %}{{ label }}{% endif %}</th>{% endmacro %}
+  <tr><th class="num">#</th><th>User</th><th>Entry</th><th>Language</th><th>Category</th>
+    {% if combined %}{{ head("time", "Time") }}{% for i in timed %}<th class="num">{{ i.label }}</th>{% endfor %}{{ head("memory", "Peak RAM") }}
+    {% else %}{{ head("time", "Time") }}<th class="num">σ</th>{{ head("memory", "Peak RAM") }}{% endif %}
+    {{ head("size", "Code") }}<th>Date</th></tr>
+  {% for position, row in rows %}{% set s = row.submission %}
+  <tr>
+    <td class="num">{{ position }}</td>
+    <td>{{ name.link(s.entry.user, puzzle) }}</td>
+    <td><a href="/entries/{{ s.entry.id }}">{{ s.entry.name }}</a> <a class="muted" href="/submissions/{{ s.id }}">v{{ s.version }}</a></td>
+    <td>{{ s.language or "?" }}</td>
+    <td>{{ categories.get(s.category, s.category) }}</td>
+    {% if combined %}
+    <td class="num">{{ fmt_score(row.score, "time", true) }}</td>
+    {% for o in row.inputs %}<td class="num">{{ fmt_score(o.memory if by == "memory" else o.time, "memory" if by == "memory" else "time") }}</td>{% endfor %}
+    <td class="num">{{ fmt_score(row.memory, "memory", true) }}</td>
+    {% else %}
+    <td class="num">{{ row.score.mean_ns|ns }}</td>
+    <td class="num">{{ row.score.stdev_ns|ns }}</td>
+    <td class="num">{{ row.memory.mean_ns|kib if row.memory else "–" }}</td>
+    {% endif %}
+    <td class="num">{% if s.code_tokens is not none %}{{ s.code_tokens }} tok · {{ s.code_lines }} lines{% else %}–{% endif %}</td>
+    <td class="muted">{{ s.created_at.strftime("%Y-%m-%d %H:%M") }}</td>
+  </tr>
+  {% endfor %}
+</table></div>
+<p class="muted">{% if combined %}Time and Peak RAM are the geometric mean over the timed inputs of yours ÷ the best
+  shown on that input (×1.000 = best everywhere); the input columns show each input's mean {{ "peak memory" if by == "memory" else "time" }}.
+  Each input's tab ranks by that input alone. {% endif %}Rows that tie with the row above (|Δμ| ≤ (σ₁+σ₂)/2) share its rank. Peak RAM is the program's
+  largest resident memory during a run (max RSS), including shared libraries it loaded, averaged over the timed runs.
+  Code is the size of the source: tokens (what code-size ranking uses) and lines with code, not counting comments or
+  blank lines. It covers the files named by <code>source</code> in submission.toml, else every source file in the language.</p>
+{% elif not timed_out %}
+<p class="muted">No scored submissions{% if only.language or only.category %} match these filters{% else %} yet{% endif %}.</p>
+{% endif %}
+{% if timed_out %}
+<h3>Submissions with timeouts</h3>
+<p class="muted">Completed measurements are shown without a rank.</p>
+{% set shown_inputs = [panel_input] if panel_input else timed %}
+{% set metric = "memory" if by == "memory" else "time" %}
+<div class="scroll"><table>
+  <tr><th>User</th><th>Entry</th><th>Language</th><th>Category</th>
+    {% for i in shown_inputs %}<th class="num">{{ i.label }} ({{ "peak RAM" if metric == "memory" else "time" }})</th>{% endfor %}
+    <th class="num">Code</th><th>Timed out on</th></tr>
+  {% for row in timed_out %}{% set s = row.submission %}
+  <tr>
+    <td>{{ name.link(s.entry.user, puzzle) }}</td>
+    <td><a href="/entries/{{ s.entry.id }}">{{ s.entry.name }}</a> <a class="muted" href="/submissions/{{ s.id }}">v{{ s.version }}</a></td>
+    <td>{{ s.language or "?" }}</td>
+    <td>{{ categories.get(s.category, s.category) }}</td>
+    {% for i in shown_inputs %}{% set o = row.timed[i.id] %}
+    <td class="num">{% if o.status == "timeout" %}Timeout{% else %}{{ fmt_score(o.memory if metric == "memory" else o.time, metric) }}{% endif %}</td>
+    {% endfor %}
+    <td class="num">{% if s.code_tokens is not none %}{{ s.code_tokens }} tok{% else %}–{% endif %}</td>
+    <td>{{ row.timeouts|map(attribute="label")|join(", ") }}</td>
+  </tr>
+  {% endfor %}
+</table></div>
+{% endif %}

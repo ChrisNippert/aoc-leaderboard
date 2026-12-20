@@ -1,0 +1,31 @@
+{% if puzzles %}
+<div class="scroll"><table>
+  <tr><th>Puzzle</th><th>Leader{% if by == "memory" %} <span class="muted">(least memory)</span>{% elif by == "size" %} <span class="muted">(smallest code)</span>{% endif %}</th><th class="num">Time</th><th class="num">Peak RAM</th><th class="num">Code</th><th></th></tr>
+  {% for p in puzzles %}{% set lead = leaders[p.id] %}
+  <tr>
+    <td><a href="/puzzles/{{ p.id }}">{{ p.title }}</a>{% if p.subtitle %} <span class="muted">{{ p.subtitle }}</span>{% endif %}</td>
+    <td>{% if lead %}{{ name.link(lead.submission.entry.user, p) }} <span class="muted">{{ lead.submission.entry.name }} v{{ lead.submission.version }}</span>{% else %}<span class="muted">no entries</span>{% endif %}</td>
+    <td class="num">{% if lead %}{{ fmt_score(lead.score, "time", lead.multi) }}{% endif %}</td>
+    <td class="num">{% if lead %}{{ fmt_score(lead.memory, "memory", lead.multi) }}{% endif %}</td>
+    <td class="num">{% if lead and lead.submission.code_tokens is not none %}{{ lead.submission.code_tokens }} tok{% endif %}</td>
+    <td class="action-cell"><a href="/puzzles/{{ p.id }}/submit">submit</a></td>
+  </tr>
+  {% endfor %}
+</table></div>
+{% else %}
+<p class="muted">No puzzles yet.{% if user.is_admin %} Add some on the <a href="/admin">admin page</a>.{% endif %}</p>
+{% endif %}
+
+{% if standings %}
+<h2>Overall standings</h2>
+{% set ratio = {"memory": "Memory ratio", "size": "Size ratio"}.get(by, "Speed ratio") %}
+<p class="muted">Over each user's personal bests{% if by == "memory" %} by peak memory{% elif by == "size" %} by code size{% endif %}. {{ ratio }} is the mean of
+  {{ {"memory": "least memory", "size": "smallest code"}.get(by, "fastest") }} ÷ yours (1.0 = best everywhere). Problems a user hasn't solved are skipped.</p>
+<div class="scroll"><table>
+  <tr><th class="num">#</th><th>User</th><th class="num">Problems</th><th class="num">Mean rank</th><th class="num">{{ ratio }}</th></tr>
+  {% for s in standings %}
+  <tr><td class="num">{{ loop.index }}</td><td>{{ name.link(s.user) }}</td><td class="num">{{ s.problems }}</td>
+      <td class="num">{{ "%.2f"|format(s.mean_rank) }}</td><td class="num">{{ "%.3f"|format(s.mean_speed_ratio) }}</td></tr>
+  {% endfor %}
+</table></div>
+{% endif %}

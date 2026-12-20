@@ -1,9 +1,20 @@
 {# Board filters. Expects only (boards.Filter), by (metric), languages, and optionally view. #}
-<form method="get" class="filters" hx-get="{{ request.url.path }}"
-      hx-trigger="change, submit" hx-select="#leaderboard" hx-target="#leaderboard" hx-swap="outerHTML"
-      hx-push-url="true" hx-sync="this:replace">
+<form method="get" class="filters" id="board-filters">
   {% if view %}<input type="hidden" name="view" value="{{ view }}">{% endif %}
-  {% if tab %}<input type="hidden" name="input" value="{{ tab.id }}">{% endif %}
+  {% if timed is defined and timed|length > 1 %}
+  <fieldset class="input-tabs" aria-label="Leaderboard input">
+    <label>
+      <input class="hidden-input" type="radio" id="filter-input-overall" name="input" value="0"{% if not tab %} checked{% endif %}>
+      <span>Overall</span>
+    </label>
+    {% for i in timed %}
+    <label>
+      <input class="hidden-input" type="radio" id="filter-input-{{ i.id }}" name="input" value="{{ i.id }}"{% if tab and tab.id == i.id %} checked{% endif %}>
+      <span>{{ i.label }}</span>
+    </label>
+    {% endfor %}
+  </fieldset>
+  {% endif %}
   <label>Rank by
     <select id="filter-by" name="by">
       {% for key, label in metrics.items() %}<option value="{{ key }}" {% if by == key %}selected{% endif %}>{{ label }}</option>{% endfor %}
@@ -18,7 +29,8 @@
       {% for key, label in categories.items() %}<option value="{{ key }}" {% if only.category == key %}selected{% endif %}>{{ label }}</option>{% endfor %}
       <option value="all" {% if not only.category %}selected{% endif %}>all</option>
     </select></label>
-  <noscript><button>Filter</button></noscript>
-  {% if only.language or only.category != default_category or by != "time" %}<a href="?category={{ default_category }}{% if view %}&view={{ view }}{% endif %}{% if tab %}&input={{ tab.id }}{% endif %}">reset filters</a>
-  <span class="muted">Ranks are among the shown submissions only.</span>{% endif %}
+  <button type="submit">Filter</button>
+  {% set filtered = only.language or only.category != default_category or by != "time" %}
+  <a data-board-reset href="{{ request.url.path }}{% if view %}?view={{ view }}{% if tab %}&amp;input={{ tab.id }}{% endif %}{% endif %}"{% if not filtered %} hidden{% endif %}>reset filters</a>
+  <span class="muted" data-board-filter-note{% if not filtered %} hidden{% endif %}>Ranks are among the shown submissions only.</span>
 </form>

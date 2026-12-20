@@ -152,15 +152,24 @@ def scored_submissions(session: Session, puzzle: Puzzle, runs: int, only: Filter
     """Every passing submission the filter keeps, scored on the puzzle's timed inputs. With one timed
     input (or `input_id` naming one) scores are that input's time and memory; with several they are
     geometric mean ratios to the best among these submissions on each input."""
-    submissions = session.scalars(_puzzle_submissions(puzzle)).all()
+    return score_passing(passing_submissions(session, puzzle, runs, only), input_id)
+
+
+def passing_submissions(session: Session, puzzle: Puzzle, runs: int, only: Filter = Filter()
+                       ) -> list[tuple[Submission, list[Outcome], Result | None]]:
     passing = []
-    for submission in submissions:
+    for submission in session.scalars(_puzzle_submissions(puzzle)):
         if not only.matches(submission):
             continue
         found = outcomes(submission, runs)
         if passed(found):
             timed = [o for o in found if o.input.timed]
             passing.append((submission, timed, headline_result(submission, runs)))
+    return passing
+
+
+def score_passing(passing: list[tuple[Submission, list[Outcome], Result | None]],
+                  input_id: int | None = None) -> list[Scored]:
     if not passing:
         return []
     timed_ids = [o.input.id for o in passing[0][1]]
@@ -188,7 +197,8 @@ class TimedOutSubmission:
     timeouts: list[PuzzleInput]
 
 
-def timed_out_submissions(session: Session, puzzle: Puzzle, runs: int, only: Filter) -> list[TimedOutSubmission]:
+def timed_out_submissions(session: Session, puzzle: Puzzle, runs: int,
+                          only: Filter = Filter()) -> list[TimedOutSubmission]:
     """Show completed timings for current submissions whose only failures are timeouts."""
     query = (_puzzle_submissions(puzzle)
              .where(Submission.jobs.any(Job.result.has(Result.status == "timeout")))
@@ -222,13 +232,29 @@ def board(session: Session, puzzle: Puzzle, runs: int, view: str = "pb",
     """view='pb': one row per user (personal best). view='entries': best version of every named entry.
     Ranks are among the submissions the filter keeps, by the metric (time or memory); a personal
     best is the user's best submission by that metric."""
-    scored = scored_submissions(session, puzzle, runs, only, input_id)
+    return _rank_board(scored_submissions(session, puzzle, runs, only, input_id), view, metric)
+
+
+def _rank_board(scored: list[Scored], view: str, metric: str) -> list[tuple[int, Scored]]:
     if view == "entries":
         best = best_by(scored, lambda s: s.submission.entry_id, metric)
     else:
         best = best_by(scored, lambda s: s.submission.entry.user_id, metric)
     ranked = rank({key: item.value(metric) for key, item in best.items()})
     return [(position, best[key]) for position, key, _ in ranked]
+
+
+def puzzle_input_boards(scored: list[Scored], puzzle: Puzzle, view: str,
+                        metric: str) -> dict[int, list[tuple[int, Scored]]]:
+    """Rank the overall board and each input using one set of eligible submissions."""
+    panels = {0: _rank_board(scored, view, metric)}
+    timed = puzzle.timed_inputs
+    if len(timed) > 1:
+        for position, puzzle_input in enumerate(timed):
+            rows = [Scored(row.submission, row.result, row.inputs[position].time, row.inputs[position].memory)
+                    for row in scored]
+            panels[puzzle_input.id] = _rank_board(rows, view, metric)
+    return panels
 
 
 def standings(session: Session, runs: int, only: Filter = Filter(), metric: str = "time"):
