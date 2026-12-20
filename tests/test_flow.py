@@ -1001,6 +1001,46 @@ def test_runner_builds_once_for_compatible_inputs_and_keeps_case_results(env):
             assert job.result.report["expected_sha256"] == job.input.expected_sha256
 
 
+def test_admin_can_reorder_inputs_without_rerunning(env):
+    from aoc_leaderboard.models import Puzzle
+
+    _, rs, app, client, api = env
+    add_puzzle(client)
+    add_input(client, "large", b"1 2 3\n" * 10)
+    submit(client, "alice", "x", project())
+    drain(rs, api)
+    with app.state.sessionmaker.begin() as session:
+        small, large = session.get(Puzzle, 1).inputs
+        small.position = large.position = None  # older inputs may lack an explicit position
+        small_id, large_id = small.id, large.id
+        results = session.scalars(select(Result.id).order_by(Result.id)).all()
+
+    admin, viewer = as_user("admin"), as_user("alice")
+    move = f"/admin/puzzles/1/inputs/{large_id}/move"
+    assert client.post(move, headers=viewer, data={"direction": "up"}).status_code == 403
+    page = client.get("/admin/puzzles/1", headers=admin).text
+    assert 'aria-label="Move large up">↑</button>' in page and 'aria-label="Move large down"' not in page
+    assert page.index('aria-label="Move large up"') < page.index("<h4>large")
+    assert 'value="down" aria-label="Move input down">↓</button>' in page
+    response = client.post(move, headers=admin, data={"direction": "up"}, follow_redirects=False)
+    assert response.status_code == 303 and response.headers["location"] == f"/admin/puzzles/1#input-{large_id}"
+    assert client.post(move, headers=admin, data={"direction": "up"}, follow_redirects=False).status_code == 303
+    with app.state.sessionmaker() as session:
+        puzzle = session.get(Puzzle, 1)
+        assert [(row.id, row.position) for row in puzzle.inputs] == [(large_id, 0), (small_id, 1)]
+        assert session.scalars(select(Result.id).order_by(Result.id)).all() == results
+        assert session.query(Job).count() == 2
+    board = client.get("/puzzles/1", headers=viewer).text
+    assert board.index(f'id="filter-input-{large_id}"') < board.index(f'id="filter-input-{small_id}"')
+
+    submit(client, "alice", "y", project(speed="500"))
+    # Order changes also apply to compatible jobs already queued for a batch.
+    client.post(move, headers=admin, data={"direction": "down"}, follow_redirects=False)
+    auth = {"X-Worker": "home", "Authorization": f"Bearer {TOKEN}"}
+    batch = api.post("/v1/claim", headers=auth, json={"multi_input": True}).json()
+    assert [case["input"]["id"] for case in batch["cases"]] == [small_id, large_id]
+
+
 def test_check_only_input_must_pass_and_is_run_once(env):
     from aoc_leaderboard import boards
     from aoc_leaderboard.models import Job, Puzzle

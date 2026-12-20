@@ -10,7 +10,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
@@ -949,6 +949,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             queue_input(session, puzzle, row)  # a check-only result has no timings, and vice versa
         session.commit()
         return RedirectResponse(f"/admin/puzzles/{puzzle.id}", status_code=303)
+
+    @app.post("/admin/puzzles/{puzzle_id}/inputs/{input_id}/move")
+    async def admin_move_input(request: Request, puzzle_id: int, input_id: int, user: User = Depends(require_admin),
+                               session: Session = Depends(get_session)):
+        puzzle = get_puzzle(session, puzzle_id)
+        row = get_input(session, puzzle, input_id)
+        direction = (await request.form()).get("direction")
+        if direction not in ("up", "down"):
+            raise HTTPException(400, "choose up or down")
+        inputs = list(puzzle.inputs)
+        position = inputs.index(row)
+        neighbor = position + (-1 if direction == "up" else 1)
+        if 0 <= neighbor < len(inputs):
+            inputs[position], inputs[neighbor] = inputs[neighbor], inputs[position]
+            positions = {item.id: index for index, item in enumerate(inputs)}
+            session.execute(update(PuzzleInput).where(PuzzleInput.id.in_(positions))
+                            .values(position=case(positions, value=PuzzleInput.id)))
+            session.commit()
+        return RedirectResponse(f"/admin/puzzles/{puzzle.id}#input-{row.id}", status_code=303)
 
     @app.post("/admin/puzzles/{puzzle_id}/inputs/{input_id}/rerun")
     def admin_rerun_input(puzzle_id: int, input_id: int, user: User = Depends(require_admin),

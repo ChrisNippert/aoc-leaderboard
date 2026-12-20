@@ -94,6 +94,15 @@
     input[type=number] { font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--line);
                          border-radius: 6px; padding: 6px 10px; width: 100%; box-sizing: border-box; }
     .input-card h4 { margin: 0; }
+    .input-row:has(> .input-order) { display: grid; grid-template-columns: auto minmax(0, 1fr);
+      margin: 12px 0; background: var(--card); border: 1px solid var(--line); }
+    .input-order { display: grid; grid-template-rows: repeat(2, 40px); align-content: start;
+      padding: 8px 4px; border-inline-end: 1px solid var(--line); }
+    .input-order + .input-card { margin: 0; border: 0; }
+    .input-order .button { width: 40px; padding: 0; color: var(--accent); font-size: 22px;
+      background: transparent; border-color: transparent; }
+    .input-order .button:hover { background: var(--bg); border-color: var(--line); }
+    .input-order button[value="down"] { grid-row: 2; }
     .input-card > details { margin-top: 8px; }
     .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; gap: 4px 12px; margin-top: 8px; }
     td > .actions { margin-top: 0; }

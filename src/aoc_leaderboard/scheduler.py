@@ -95,6 +95,9 @@ def _claim(session: Session, worker: str, lease_seconds: int, last_user: int | N
             if claimed:
                 jobs.append(sibling)
                 inputs.add(sibling.input_id)
+        if len(jobs) > 1:
+            order = {row.id: position for position, row in enumerate(job.submission.entry.puzzle.inputs)}
+            jobs.sort(key=lambda member: order[member.input_id])
 
     if any(member.private_output or member.input.private for member in jobs):
         for member in jobs:

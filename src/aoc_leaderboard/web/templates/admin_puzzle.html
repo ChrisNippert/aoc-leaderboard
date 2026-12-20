@@ -37,7 +37,14 @@
   are also measured: with one, the board ranks by its time; with several, by the geometric mean of time ÷ best time
   on each input, and each input gets its own tab. <strong>Check only</strong> inputs are run once for correctness.</p>
 {% for row, info in inputs %}
-<article class="card input-card">
+<div class="input-row">
+  {% if loop.length > 1 %}
+  <form method="post" action="/admin/puzzles/{{ puzzle.id }}/inputs/{{ row.id }}/move" class="input-order">
+    {% if not loop.first %}<button class="button secondary" name="direction" value="up" aria-label="Move {{ row.label }} up">↑</button>{% endif %}
+    {% if not loop.last %}<button class="button secondary" name="direction" value="down" aria-label="Move {{ row.label }} down">↓</button>{% endif %}
+  </form>
+  {% endif %}
+<article class="card input-card" id="input-{{ row.id }}">
   <div class="section-head">
     <h4>{{ row.label }} <span class="muted">· {{ "timed" if row.timed else "check only" }}{% if row.private %} · private{% endif %}</span></h4>
     <div class="actions">
@@ -86,6 +93,7 @@
     </form>
   </details>
 </article>
+</div>
 {% else %}
 <p class="bad">No inputs yet, so nobody can submit.</p>
 {% endfor %}
