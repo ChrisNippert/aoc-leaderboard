@@ -19,7 +19,7 @@
       <option value="1" {% if puzzle.anonymous %}selected{% endif %}>anonymous</option>
     </select>
   </label>
-  <div class="actions"><button>Save details</button></div>
+  <div class="actions"><button class="link">Save details</button></div>
 </form>
 
 <h3>Limits</h3>
@@ -28,7 +28,7 @@
   {% include "_limits_fields.html" %}
   <p class="muted">These apply to every input of this puzzle and are shown on its board. Changing them doesn't rerun
     anything; results with a different number of timed runs stop counting until they're rerun.</p>
-  <div class="actions"><button>Save limits</button></div>
+  <div class="actions"><button class="link">Save limits</button></div>
 </form>
 
 <div class="section-head"><h3>Inputs</h3>
@@ -74,7 +74,7 @@
       <label>Replace expected answer: file <input type="file" name="expected"> or text <input type="text" name="expected_text"></label>
       <p class="muted">You can replace just one part. Results measured against an older file or answer stop counting
         until they're rerun. Changing the role reruns every version on this input.</p>
-      <div class="actions"><button>Save input</button></div>
+      <div class="actions"><button class="link">Save input</button></div>
     </form>
   </details>
   <details>
@@ -82,7 +82,7 @@
     <form method="post" action="/admin/puzzles/{{ puzzle.id }}/inputs/{{ row.id }}">
       <label>Input name <input type="text" name="name" value="{{ row.name or '' }}" maxlength="40" placeholder="e.g. small"></label>
       <p class="muted">Renaming keeps existing results and rankings.</p>
-      <div class="actions"><button>Save name</button></div>
+      <div class="actions"><button class="link">Save name</button></div>
     </form>
   </details>
 </article>
