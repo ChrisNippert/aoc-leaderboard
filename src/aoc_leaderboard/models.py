@@ -213,6 +213,13 @@ class Result(Base):
     job: Mapped[Job] = relationship(back_populates="result")
     samples: Mapped[list["Sample"]] = relationship(back_populates="result")
 
+    @property
+    def baseline_host_wall_time_ns(self) -> int | None:
+        """Host elapsed time for the whole baseline invocation, when reported."""
+        host = (self.report or {}).get("baseline_host")
+        elapsed = host.get("wall_time_ns") if isinstance(host, dict) else None
+        return elapsed if type(elapsed) is int and elapsed >= 0 else None
+
 
 class Sample(Base):
     """Denormalized copy of each run in the report, for fast queries."""

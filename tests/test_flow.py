@@ -53,7 +53,8 @@ FAKE_BENCH = textwrap.dedent("""\
               "input_sha256": digest(a.input), "expected_sha256": digest(a.expected),
               "verification": {"status": status}, "warmup_runs": [],
               "measured_runs": [run(i) for i in range(int(a.runs))] if status == "ok" else [],
-              "baseline_runs": [{"status": "ok", "wall_time_ns": 5}]}
+              "baseline_runs": [{"status": "ok", "wall_time_ns": 5}],
+              "baseline_host": {"wall_time_ns": 12500000}}
     (results / "result.json").write_text(json.dumps(report))
     print(results / "result.json")
 """)
@@ -130,8 +131,12 @@ def test_full_flow_versions_dedup_and_board(env):
         ok = session.scalar(select(Result).where(Result.status == "ok"))
         assert ok.rootfs_sha256 == "ab" * 32
         assert [s.phase for s in ok.samples] == ["verification", "measured", "measured", "measured", "baseline"]
+        assert ok.baseline_host_wall_time_ns == 12_500_000 and ok.samples[-1].host_wall_time_ns is None
+        assert failed.baseline_host_wall_time_ns is None
         assert session.scalar(select(Worker)).info["runner_version"] == runner.VERSION
     # Work dirs are cleaned; downloads stay cached by hash.
+    detail = client.get("/submissions/1", headers=as_user("alice")).text
+    assert '<td colspan="7">Baseline batch</td>' in detail and '<td class="num">12.500 ms</td>' in detail
     assert not any(rs.work_dir.iterdir())
     assert len(list((rs.cache_dir / "inputs").iterdir())) == 2
 

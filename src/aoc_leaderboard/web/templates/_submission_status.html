@@ -82,7 +82,8 @@
 </div>
 
 {% set measured = outcomes|selectattr("result")|list %}
-{% if measured|map(attribute="result")|map(attribute="samples")|select|list %}
+{% set baseline_hosts = measured|map(attribute="result.baseline_host_wall_time_ns")|reject("none")|list %}
+{% if measured|map(attribute="result.samples")|select|list or baseline_hosts %}
 <h3>Runs</h3>
 <div class="scroll"><table>
   <tr>{% if outcomes|length > 1 %}<th>Input</th>{% endif %}<th>Phase</th><th class="num">#</th><th>Status</th><th class="num">Wall</th><th class="num">User</th><th class="num">Sys</th><th class="num">Max RSS</th><th class="num">Host wall</th></tr>
@@ -95,7 +96,15 @@
     <td class="num">{% if s.max_rss_kib %}{{ s.max_rss_kib }} KiB{% else %}–{% endif %}</td>
     <td class="num">{{ s.host_wall_time_ns|ns }}</td>
   </tr>
-  {% endfor %}{% endfor %}
+  {% endfor %}
+  {% if o.result.baseline_host_wall_time_ns is not none %}
+  <tr class="muted">
+    {% if outcomes|length > 1 %}<td>{{ o.input.label }}</td>{% endif %}
+    <td colspan="7">Baseline batch</td>
+    <td class="num">{{ o.result.baseline_host_wall_time_ns|ns }}</td>
+  </tr>
+  {% endif %}
+  {% endfor %}
 </table></div>
 {% endif %}
 
