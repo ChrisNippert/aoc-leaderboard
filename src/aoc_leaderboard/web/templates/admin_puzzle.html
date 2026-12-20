@@ -39,7 +39,7 @@
 {% for row, info in inputs %}
 <article class="card input-card">
   <div class="section-head">
-    <h4>{{ row.label }} <span class="muted">· {{ "timed" if row.timed else "check only" }}</span></h4>
+    <h4>{{ row.label }} <span class="muted">· {{ "timed" if row.timed else "check only" }}{% if row.private %} · private{% endif %}</span></h4>
     <div class="actions">
       <form method="post" action="/admin/puzzles/{{ puzzle.id }}/inputs/{{ row.id }}/rerun" class="inline"
             onsubmit="return confirm('Run every version of {{ puzzle.title }} on {{ row.label }} again?')">
@@ -68,6 +68,8 @@
         <option value="official" {% if row.timed %}selected{% endif %}>timed</option>
         <option value="generality" {% if not row.timed %}selected{% endif %}>check only</option></select></label>
       <label>Note for participants <input type="text" name="note" value="{{ row.note or '' }}" maxlength="200" placeholder="e.g. ~50 MB, generated"></label>
+      <input type="hidden" name="private" value="0">
+      <label><input type="checkbox" name="private" value="1"{% if row.private %} checked{% endif %}> Private input (hide program output)</label>
       <label>Replace input file <input type="file" name="input"></label>
       <label>Replace expected answer: file <input type="file" name="expected"> or text <input type="text" name="expected_text"></label>
       <p class="muted">You can replace just one part. Results measured against an older file or answer stop counting
@@ -95,6 +97,7 @@
     <label>Role <select name="kind"><option value="official">timed</option><option value="generality">check only</option></select></label>
   </div>
   <label>Note for participants (optional) <input type="text" name="note" maxlength="200" placeholder="e.g. ~50 MB, generated"></label>
+  <label><input type="checkbox" name="private" value="1"> Private input (hide program output)</label>
   <label>Input file <input type="file" name="input" required></label>
   <label>Expected answer: file <input type="file" name="expected"> or text <input type="text" name="expected_text"></label>
   <p class="muted">Every existing version is queued to run on it.</p>

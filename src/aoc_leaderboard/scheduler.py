@@ -96,6 +96,9 @@ def _claim(session: Session, worker: str, lease_seconds: int, last_user: int | N
                 jobs.append(sibling)
                 inputs.add(sibling.input_id)
 
+    if any(member.private_output or member.input.private for member in jobs):
+        for member in jobs:
+            member.private_log = True
     for job in jobs:
         session.add(SubmissionActivity.for_submission(
             job.submission, "Benchmark started", worker, f"Job #{job.id} · {job.input.label}"))
@@ -136,7 +139,7 @@ def expire_leases(session: Session) -> list[int]:
 
 def queue_jobs(session: Session, submission, inputs, kind: str, state: str = "held") -> list[Job]:
     """One job per input. Check-only inputs get kind "generality" whatever `kind` says."""
-    jobs = [Job(submission=submission, input=puzzle_input, state=state,
+    jobs = [Job(submission=submission, input=puzzle_input, state=state, private_output=puzzle_input.private,
                 kind=kind if puzzle_input.timed else "generality") for puzzle_input in inputs]
     session.add_all(jobs)
     return jobs

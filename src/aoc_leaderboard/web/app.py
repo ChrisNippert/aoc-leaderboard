@@ -10,7 +10,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
@@ -407,8 +407,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         submission = session.get(Submission, submission_id)
         if submission is None:
             raise HTTPException(404)
-        return render(request, "submission.html", user, new=new, same=[s for s in same.split(",") if s],
-                      **submission_context(session, submission, user))
+        response = render(request, "submission.html", user, new=new, same=[s for s in same.split(",") if s],
+                          **submission_context(session, submission, user))
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     def active_job(submission) -> Job | None:
         """The job to show progress for: the running one, else the next waiting, else the newest."""
@@ -420,6 +422,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         states = {job.state for job in submission.jobs}
         return bool(states & {"done", "failed"}) and not (states & BUSY_STATES)
 
+    def output_is_private(result) -> bool:
+        return result is not None and (result.job.private_output or result.job.input.private)
+
     def submission_context(session, submission, user):
         entry = submission.entry
         visible = can_view_source(user, entry)
@@ -429,11 +434,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         if s.submission.id == submission.id), None)
         job = active_job(submission)
         waiting = [j for j in submission.jobs if j.state in BUSY_STATES]
-        return dict(submission=submission, entry=entry, result=boards.headline_result(submission, settings.runs),
-                    outcomes=found, overall=overall, status=boards.overall_status(found),
+        result = boards.headline_result(submission, settings.runs)
+        private_output = output_is_private(result)
+        private_log = private_output or (result is not None and result.job.private_log)
+        measured = [o for o in found if o.result is not None
+                    and (user.is_admin or o.status == "ok" or not output_is_private(o.result))]
+        return dict(submission=submission, entry=entry, result=result,
+                    outcomes=found, measured=measured, overall=overall, status=boards.overall_status(found),
                     score=timed[0].time if len(timed) == 1 else None,
                     memory=timed[0].memory if len(timed) == 1 else None,
                     visible=visible, files=storage.list_files(submission.tree_hash) if visible else [],
+                    show_output=user.is_admin or not private_output, show_log=user.is_admin or not private_log,
                     can_delete=can_delete(user, entry), can_rerun=user.is_admin and can_rerun(submission),
                     stale=boards.result_is_stale(submission),
                     job=job, busy=bool(waiting), jobs_left=len(waiting))
@@ -449,7 +460,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if previous is None:
                         raise HTTPException(404)
                     return None, "<p>This submission is no longer available.</p>", False
-                state = tuple((j.id, j.state, j.worker, j.progress) for j in sorted(submission.jobs, key=lambda j: j.id))
+                jobs = sorted(submission.jobs, key=lambda j: j.id)
+                progress_state = tuple((j.id, j.state, j.worker, j.progress) for j in jobs)
+                privacy = tuple((j.id, j.private_output, j.private_log, j.input.private) for j in jobs)
+                state = progress_state, privacy
                 if state == previous:
                     return state, None, True
                 if previous is not None:
@@ -458,9 +472,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     except (LoginRequired, HTTPException):
                         return None, "<p>Reload this page to sign in again.</p>", False
                 waiting = [j for j in submission.jobs if j.state in BUSY_STATES]
-                if waiting and previous is not None:
-                    finished = [(job_id, status) for job_id, status, _, _ in state if status not in BUSY_STATES]
-                    previous_finished = [(job_id, status) for job_id, status, _, _ in previous
+                if waiting and previous is not None and previous[1] == privacy:
+                    finished = [(job_id, status) for job_id, status, _, _ in progress_state if status not in BUSY_STATES]
+                    previous_finished = [(job_id, status) for job_id, status, _, _ in previous[0]
                                          if status not in BUSY_STATES]
                     if finished == previous_finished:
                         progress = render(request, "_submission_progress.html", user, submission=submission,
@@ -783,6 +797,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             row.name = str(form.get("name") or "").strip()[:40] or None
         if "note" in form:
             row.note = str(form.get("note") or "").strip()[:200] or None
+        if "private" in form:
+            row.private = form.get("private") == "1"
         if form.get("kind") in ("official", "generality"):
             row.kind = str(form.get("kind"))
 
@@ -842,6 +858,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(400, "give both the input and the expected answer, or neither")
         if data is not None:
             row = PuzzleInput(puzzle=puzzle, kind="official", input_path="", expected_path="", position=0,
+                              private=form.get("input_private") == "1",
                               name=str(form.get("input_name") or "").strip()[:40] or None)
             session.add(row)
             store_input(session, row, data, expected)
@@ -917,7 +934,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         row = get_input(session, puzzle, input_id)
         form = await request.form()
         was_timed = row.timed
+        was_private = row.private
         input_fields(form, row)
+        if row.private and not was_private:
+            session.execute(update(Job).where(Job.input_id == row.id).values(private_output=True))
+            # Existing worker logs may be shared across inputs from an earlier batch.
+            puzzle_submissions = select(Submission.id).join(Entry).where(Entry.puzzle_id == puzzle.id)
+            session.execute(update(Job).where(Job.submission_id.in_(puzzle_submissions)).values(private_log=True))
         data, expected = await uploaded(form, "input"), await read_answer(form)
         if data is not None or expected is not None:
             store_input(session, row, data, expected)

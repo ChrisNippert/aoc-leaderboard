@@ -12,7 +12,7 @@
     <div class="scroll"><table>
       <tr><th>Input</th><th>Status</th><th class="num">Mean</th><th class="num">σ</th><th class="num">Peak RAM</th></tr>
       {% for o in outcomes %}
-      <tr><td>{{ o.input.label }}{% if not o.input.timed %} <span class="muted">(check only)</span>{% endif %}</td>
+      <tr><td>{{ o.input.label }}{% if not o.input.timed %} <span class="muted">(check only)</span>{% endif %}{% if o.input.private %} <span class="muted">(private)</span>{% endif %}</td>
         <td class="{{ 'ok' if o.status == 'ok' else 'muted' if o.status in ('pending', 'stale') else 'bad' }}">{{ o.status }}</td>
         <td class="num">{{ o.time.mean_ns|ns if o.time else "–" }}</td><td class="num">{{ o.time.stdev_ns|ns if o.time else "–" }}</td>
         <td class="num">{{ o.memory.mean_ns|kib if o.memory else "–" }}</td></tr>
@@ -20,8 +20,9 @@
     </table></div>
     {% endif %}
     {% if submission.code_tokens is not none %}<div class="muted">Code size: {{ submission.code_tokens }} tokens · {{ submission.code_lines }} lines with code · {{ submission.code_bytes }} bytes in {{ submission.code_files }} file{{ "s" if submission.code_files != 1 }}</div>{% endif %}
-    {% if result.error %}<div class="bad">{{ result.error }}</div>{% endif %}
+    {% if show_log and result.error %}<div class="bad">{{ result.error }}</div>{% endif %}
     {% if stale %}<div class="bad">This result was measured against an older input for this puzzle, so it doesn't count on the board until it's rerun.</div>{% endif %}
+    {% if show_output %}
     {% set v = (result.report or {}).get("verification") or {} %}
     {% if visible and (v.get("stdout") or v.get("stderr")) %}
     <h4 class="output-head">What the program printed on the check run</h4>
@@ -59,6 +60,9 @@
     <div class="bad">The benchmark itself failed {{ where }}, not your program: {{ failed.get("error") }}. An admin can rerun it.</div>
     {% endif %}
     {% endif %}
+    {% else %}
+    <p class="muted">Program output is hidden for private inputs.</p>
+    {% endif %}
   {% else %}
     No result yet.
   {% endif %}
@@ -81,7 +85,6 @@
   {% endif %}
 </div>
 
-{% set measured = outcomes|selectattr("result")|list %}
 {% set baseline_hosts = measured|map(attribute="result.baseline_host_wall_time_ns")|reject("none")|list %}
 {% if measured|map(attribute="result.samples")|select|list or baseline_hosts %}
 <h3>Runs</h3>
@@ -114,7 +117,7 @@
 {% endif %}
 
 {% if visible %}
-  {% if result and result.log %}
+  {% if show_log and result and result.log %}
   <h3>Worker log</h3>
   <pre>{{ result.log }}</pre>
   {% endif %}

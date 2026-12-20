@@ -838,11 +838,66 @@ def test_failed_check_run_shows_program_output(env):
         result.status = "wrong_output"
         result.report = {**result.report, "status": "wrong_output",
                          "verification": {"status": "wrong_output", "stdout": "answer 41\n", "stderr": "debug!\n"}}
+        result.error = "raw failure detail"
+        result.log = "raw worker detail"
+        result.samples[0].wall_time_ns = 241_250_000
         session.commit()
     page = client.get("/submissions/1", headers=as_user("alice")).text
     assert "answer 41" in page and "debug!" in page and "What the program printed" in page
+    assert "241.250 ms" in page
     assert "answer 41" in client.get("/submissions/1", headers=as_user("admin")).text
     assert "answer 41" not in client.get("/submissions/1", headers=as_user("bob")).text
+    admin = as_user("admin")
+    edit = "/admin/puzzles/1/inputs/1"
+    assert client.post(edit, headers=admin, data={"private": "1"}, follow_redirects=False).status_code == 303
+    assert client.post(edit, headers=admin, data={"name": "renamed"}, follow_redirects=False).status_code == 303
+    for url in ("/submissions/1", "/submissions/1/events"):
+        response = client.get(url, headers=as_user("alice"))
+        assert response.headers["cache-control"] == "no-store"
+        assert "wrong_output" in response.text and "Program output is hidden" in response.text
+        for secret in ("answer 41", "debug!", "raw failure detail", "raw worker detail"):
+            assert secret not in response.text
+        assert "241.250 ms" not in response.text and "Baseline batch" not in response.text
+    admin_page = client.get("/submissions/1", headers=admin).text
+    assert "raw worker detail" in admin_page and "241.250 ms" in admin_page
+    assert client.post(edit, headers=admin, data={"private": "0"}, follow_redirects=False).status_code == 303
+    assert "answer 41" not in client.get("/submissions/1", headers=as_user("alice")).text
+    with app.state.sessionmaker() as session:
+        assert session.query(Job).count() == 1
+
+
+def test_private_timed_input_keeps_rank_and_protects_shared_worker_log(env):
+    _, rs, app, client, api = env
+    add_puzzle(client)
+    admin, owner = as_user("admin"), as_user("alice")
+    added = client.post("/admin/puzzles/1/inputs", headers=admin, data={"name": "hidden", "private": "1"},
+                        files={"input": ("secret.txt", b"hidden fixture"), "expected": ("answer.txt", b"6\n")},
+                        follow_redirects=False)
+    assert added.status_code == 303
+    assert submit(client, "alice", "x", project()).status_code == 303
+    assert len(drain(rs, api)) == 1
+    with app.state.sessionmaker.begin() as session:
+        public, private = session.scalars(select(Job).order_by(Job.id)).all()
+        assert private.input.private and private.private_output and public.private_log
+        private.result.report = {**private.result.report, "verification": {"status": "ok", "stdout": "hidden fixture"}}
+        public.result.log = private.result.log = "shared log with hidden fixture"
+
+    board = client.get("/puzzles/1", headers=owner).text
+    assert "×1.000" in board and 'href="/submissions/1"' in board
+    page = client.get("/submissions/1", headers=owner).text
+    assert "1.001 µs" in page and "hidden fixture" not in page
+    assert "hidden fixture" in client.get("/submissions/1", headers=admin).text
+
+    with app.state.sessionmaker.begin() as session:
+        private = session.get(Job, 2)
+        private.result.status = "timeout"
+        private.result.samples[0].wall_time_ns = 412_345_000
+    page = client.get("/submissions/1", headers=owner).text
+    assert "timeout" in page and "1.001 µs" in page and "412.345 ms" not in page
+
+    # Removing the private input removes its result, but the public result still has the shared log.
+    assert client.post("/admin/puzzles/1/inputs/2/delete", headers=admin, follow_redirects=False).status_code == 303
+    assert "shared log" not in client.get("/submissions/1", headers=owner).text
 
 
 def add_input(client, name, data: bytes, answer: bytes = b"6\n", kind="official", puzzle=1):

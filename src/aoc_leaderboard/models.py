@@ -78,6 +78,7 @@ class PuzzleInput(Base):
     # "official": checked, timed and ranked. "generality": only checked for a correct answer.
     kind: Mapped[str] = mapped_column(String(20))
     name: Mapped[str | None] = mapped_column(String(40))  # e.g. "small", "large"
+    private: Mapped[bool] = mapped_column(default=False)
     note: Mapped[str | None] = mapped_column(String(200))  # shown to participants, e.g. "~50 MB, generated"
     position: Mapped[int | None]  # display and run order
     input_path: Mapped[str] = mapped_column(String(500))
@@ -193,6 +194,9 @@ class Job(Base):
     # Live step reported by the worker while running, e.g. "prepare" or "measured 3/10".
     progress: Mapped[str | None] = mapped_column(String(100))
     progress_at: Mapped[datetime | None]
+    # Keep past output protected even if the input is later made public.
+    private_output: Mapped[bool] = mapped_column(default=False)
+    private_log: Mapped[bool] = mapped_column(default=False)
     finished_at: Mapped[datetime | None]
     submission: Mapped[Submission] = relationship(back_populates="jobs")
     input: Mapped[PuzzleInput] = relationship()

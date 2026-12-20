@@ -10,7 +10,7 @@
 {% macro size(n) %}{% if n is none %}?{% elif n < 1024 %}{{ n }} B{% elif n < 1048576 %}{{ "%.1f"|format(n / 1024) }} KiB{% else %}{{ "%.1f"|format(n / 1048576) }} MiB{% endif %}{% endmacro %}
 <div class="card">
   <div><strong>Input{{ "s" if puzzle.inputs|length != 1 }}:</strong>
-    {% for i in puzzle.inputs %}{{ i.label }} <span class="muted">({{ size(sizes[i.id]) }}{% if not i.timed %}, check only{% endif %}{% if i.note %}, {{ i.note }}{% endif %})</span>{{ " · " if not loop.last }}{% else %}<span class="muted">none yet</span>{% endfor %}</div>
+    {% for i in puzzle.inputs %}{{ i.label }} <span class="muted">({{ size(sizes[i.id]) }}{% if i.private %}, private{% endif %}{% if not i.timed %}, check only{% endif %}{% if i.note %}, {{ i.note }}{% endif %})</span>{{ " · " if not loop.last }}{% else %}<span class="muted">none yet</span>{% endfor %}</div>
   <div class="muted">Ranked submissions must pass every input. On each timed input:
     {{ limits.warmup }} warm-up run{{ "s" if limits.warmup != 1 }}, then {{ limits.runs }} timed run{{ "s" if limits.runs != 1 }}.
     Time limit {{ "%g"|format(limits.timeout) if limits.timeout else 60 }} s per run; build limit {{ limits.build_timeout or 300 }} s.</div>
