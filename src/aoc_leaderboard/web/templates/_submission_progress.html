@@ -1,5 +1,6 @@
     {% if job.state == "running" %}
-    Job #{{ job.id }}{% if submission.entry.puzzle.inputs|length > 1 %} (input <strong>{{ job.input.label }}</strong>){% endif %} on <strong>{{ job.worker }}</strong>: <strong>{{ job.progress|progress or "running" }}</strong>{% if jobs_left > 1 %} <span class="muted">· {{ jobs_left - 1 }} more input{{ "s" if jobs_left > 2 }} to go</span>{% endif %}
+    {% set batch_progress = job.progress and (job.progress.startswith('case ') or ' · input ' in job.progress) %}
+    Job #{{ job.id }}{% if submission.entry.puzzle.inputs|length > 1 and not batch_progress %} (input <strong>{{ job.input.label }}</strong>){% endif %} on <strong>{{ job.worker }}</strong>: <strong>{{ job.progress|progress or "running" }}</strong>{% if jobs_left > 1 and not batch_progress %} <span class="muted">· {{ jobs_left - 1 }} more input{{ "s" if jobs_left > 2 }} to go</span>{% endif %}
     <ol class="steps">
       {% for label, state in progress_steps(job.progress) %}<li class="{{ state }}">{{ label }}</li>{% endfor %}
     </ol>

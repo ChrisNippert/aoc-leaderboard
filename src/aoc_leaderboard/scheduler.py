@@ -44,7 +44,16 @@ def last_claimed_user(session: Session) -> int | None:
 
 
 def claim(session: Session, worker: str, lease_seconds: int, last_user: int | None = None) -> Job | None:
-    """Atomically move the round-robin pick from queued to running under a lease."""
+    """Claim one job for a worker using the single-input protocol."""
+    return next(iter(_claim(session, worker, lease_seconds, last_user, batch=False)), None)
+
+
+def claim_batch(session: Session, worker: str, lease_seconds: int) -> list[Job]:
+    """Claim compatible inputs for one submission under the same lease deadline."""
+    return _claim(session, worker, lease_seconds, None, batch=True)
+
+
+def _claim(session: Session, worker: str, lease_seconds: int, last_user: int | None, *, batch: bool) -> list[Job]:
     if last_user is None:
         last_user = last_claimed_user(session)
     rows = session.execute(
@@ -56,21 +65,42 @@ def claim(session: Session, worker: str, lease_seconds: int, last_user: int | No
     ).all()
     job_id = pick_next([(row[0], row[1]) for row in rows], last_user)
     if job_id is None:
-        return None
+        return []
     current = now()
+    lease = dict(state="running", worker=worker, claimed_at=current,
+                 lease_expires_at=current + timedelta(seconds=lease_seconds), attempts=Job.attempts + 1,
+                 progress="claimed", progress_at=current)
     claimed = session.execute(
-        update(Job)
-        .where(Job.id == job_id, Job.state == "queued")
-        .values(state="running", worker=worker, claimed_at=current,
-                lease_expires_at=current + timedelta(seconds=lease_seconds), attempts=Job.attempts + 1,
-                progress="claimed", progress_at=current)
+        update(Job).where(Job.id == job_id, Job.state == "queued").values(**lease)
     ).rowcount
-    job = session.get(Job, job_id) if claimed else None
-    if job is not None:
+    if not claimed:
+        session.commit()
+        return []
+
+    job = session.get(Job, job_id)
+    jobs = [job]
+    if batch:
+        siblings = session.scalars(
+            select(Job).where(Job.submission_id == job.submission_id, Job.kind == job.kind,
+                              Job.id != job.id, Job.state.in_(("held", "queued")))
+            .order_by(Job.id)
+        ).all()
+        inputs = {job.input_id}
+        for sibling in siblings:
+            if sibling.input_id in inputs or sibling.input.timed != job.input.timed:
+                continue
+            claimed = session.execute(
+                update(Job).where(Job.id == sibling.id, Job.state.in_(("held", "queued"))).values(**lease)
+            ).rowcount
+            if claimed:
+                jobs.append(sibling)
+                inputs.add(sibling.input_id)
+
+    for job in jobs:
         session.add(SubmissionActivity.for_submission(
             job.submission, "Benchmark started", worker, f"Job #{job.id} · {job.input.label}"))
     session.commit()
-    return job
+    return jobs
 
 
 def extend_lease(session: Session, job_id: int, worker: str, lease_seconds: int,
@@ -127,6 +157,9 @@ def release_held(session: Session, max_queued_per_user: int) -> None:
             queued[user_id] = queued.get(user_id, 0) + 1
     for job, user_id in held:
         if job.state == "held" and queued.get(user_id, 0) < max_queued_per_user:
-            job.state = "queued"
-            queued[user_id] = queued.get(user_id, 0) + 1
+            promoted = session.execute(
+                update(Job).where(Job.id == job.id, Job.state == "held").values(state="queued")
+            ).rowcount
+            if promoted:
+                queued[user_id] = queued.get(user_id, 0) + 1
     session.commit()

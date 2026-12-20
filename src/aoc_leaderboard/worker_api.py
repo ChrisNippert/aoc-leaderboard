@@ -22,7 +22,7 @@ from .config import Settings, load_settings
 from .db import init_db, make_engine
 from .models import Job, PuzzleInput, Worker
 from .results import record
-from .scheduler import claim, expire_leases, extend_lease, now, release_held
+from .scheduler import claim, claim_batch, expire_leases, extend_lease, now, release_held
 from .storage import Storage
 from .vendor import fetch_manifest
 
@@ -69,14 +69,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(409, "job is not leased to this worker")
         return job
 
-    def try_claim(worker: str, info: dict | None, session: Session):
+    def try_claim(worker: str, info: dict | None, session: Session, multi_input: bool):
         if info:
             row = session.scalar(select(Worker).where(Worker.name == worker))
             row.info = {str(k)[:50]: str(v)[:500] for k, v in list(info.items())[:20]}
             session.commit()
         expire_leases(session)
         release_held(session, settings.max_queued_per_user)
-        job = claim(session, worker, settings.lease_seconds)
+        if multi_input:
+            jobs = claim_batch(session, worker, settings.lease_seconds)
+            job = jobs[0] if jobs else None
+        else:
+            job = claim(session, worker, settings.lease_seconds)
+            jobs = [job] if job is not None else []
         if job is None:
             return None
         submission, puzzle_input = job.submission, job.input
@@ -85,7 +90,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # A check-only input needs one correct run, not timings.
         runs, warmup = ((puzzle.runs or settings.runs), (puzzle.warmup if puzzle.warmup is not None
                                                           else settings.warmup)) if puzzle_input.timed else (1, 0)
-        return {
+        def input_data(puzzle_input):
+            return {"id": puzzle_input.id, "name": puzzle_input.label, "input_sha256": puzzle_input.input_sha256,
+                    "expected_sha256": puzzle_input.expected_sha256}
+
+        payload = {
             "job_id": job.id,
             "lease_seconds": settings.lease_seconds,
             "runs": runs,
@@ -96,16 +105,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "prepare": submission.prepare_script,
             "run": submission.run_path,
             "manifest_toml": manifest,
-            "input": {"id": puzzle_input.id, "name": puzzle_input.label, "input_sha256": puzzle_input.input_sha256,
-                      "expected_sha256": puzzle_input.expected_sha256},
+            "input": input_data(puzzle_input),
         }
+        if len(jobs) > 1:
+            payload["cases"] = [{"job_id": member.id, "input": input_data(member.input)} for member in jobs]
+        return payload
 
     @app.post("/v1/claim")
     async def claim_job(request: Request, info: dict | None = None, wait: float = Query(0, ge=0, le=30),
                         worker: str = Depends(worker_dep)):
+        multi_input = (info or {}).get("multi_input") is True
+
         def attempt(info):
             with maker() as session:
-                return try_claim(worker, info, session)
+                return try_claim(worker, info, session, multi_input)
 
         deadline = monotonic() + wait
         job = await run_in_threadpool(attempt, info)

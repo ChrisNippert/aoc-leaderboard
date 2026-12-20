@@ -144,29 +144,31 @@ def add_prepare_wrapper(project: Path, prepare: str, run: str = "run") -> tuple[
 
 
 @functools.cache
-def bench_accepts(bench: str, flag: str) -> bool:
-    """Whether the installed bench takes a flag. Older workers lack --prepare-timeout; they keep
-    their built-in build limit rather than failing every job."""
+def bench_help(bench: str) -> str:
     try:
         result = subprocess.run([*shlex.split(bench), "--help"], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
-        return False
-    return flag in result.stdout
+        return ""
+    return result.stdout
+
+
+def bench_accepts(bench: str, flag: str) -> bool:
+    return flag in bench_help(bench)
 
 
 def bench_command(settings: RunnerSettings, job: dict, workdir: Path, project: Path,
-                  input_path: Path, expected_path: Path, manifest: Path | None) -> list[str]:
+                  fixtures: list[tuple[Path, Path]], manifest: Path | None) -> list[str]:
     command = [
         *shlex.split(settings.bench_command),
         "--work-dir", str(workdir / "bench"),
         "--project", str(project),
         "--prepare", job.get("prepare_override") or job["prepare"],
         "--run", (job.get("run_override") or (job["run"], []))[0],
-        "--input", str(input_path),
-        "--expected", str(expected_path),
         "--runs", str(int(job["runs"])),
         "--warmup", str(int(job["warmup"])),
     ]
+    for input_path, expected_path in fixtures:
+        command += ["--input", str(input_path), "--expected", str(expected_path)]
     for argument in (job.get("run_override") or (job["run"], []))[1]:
         command += ["--run-arg", argument]
     if job.get("timeout"):
@@ -195,10 +197,16 @@ def run_bench(command: list[str], timeout: float, heartbeat, interval: float) ->
 
         def reader():
             nonlocal output
+            case = None
             for line in iter(process.stdout.readline, b""):
                 text = line.decode(errors="replace")
                 if text.startswith(PROGRESS):
-                    latest["step"] = text[len(PROGRESS):].strip()
+                    step = text[len(PROGRESS):].strip()
+                    if step.startswith("case "):
+                        case = step.removeprefix("case ")
+                        latest["step"] = step
+                    else:
+                        latest["step"] = f"{step} · input {case}" if case else step
                     continue
                 output = (output + line)[-LOG_LIMIT:]
 
@@ -224,23 +232,55 @@ def run_bench(command: list[str], timeout: float, heartbeat, interval: float) ->
         return process.returncode, output.decode(errors="replace")
 
 
-def execute(settings: RunnerSettings, client: Client, job: dict) -> dict:
-    """Run one claimed job. Returns the outcome to upload."""
+def execute(settings: RunnerSettings, client: Client, job: dict) -> dict[int, dict]:
+    """Build once per claim, then return an outcome for each leased input."""
     cache = Cache(settings.cache_dir, client)
     workdir = settings.work_dir / f"job-{job['job_id']}"
+    cases = job.get("cases") or [job]
+    job_ids = [case["job_id"] for case in cases]
+    active = set(job_ids)
+
+    def heartbeat(progress=None):
+        for job_id in job_ids:
+            if job_id not in active:
+                continue
+            try:
+                client.heartbeat(job_id, progress)
+            except LeaseLost:
+                active.remove(job_id)
+        if not active:
+            raise LeaseLost(job["job_id"])
+
     shutil.rmtree(workdir, ignore_errors=True)
     workdir.mkdir(parents=True)
     try:
-        client.heartbeat(job["job_id"], "downloading")
+        heartbeat("downloading")
         blob = cache.get("blobs", job["tree_hash"], f"/v1/blobs/{job['tree_hash']}")
         project = workdir / "project"
         project.mkdir()
         with tarfile.open(blob, "r:gz") as archive:
             archive.extractall(project, filter="data")
-        puzzle_input = job["input"]
-        input_path = cache.get("inputs", puzzle_input["input_sha256"], f"/v1/inputs/{puzzle_input['id']}/input")
-        expected_path = cache.get("inputs", puzzle_input["expected_sha256"],
-                                  f"/v1/inputs/{puzzle_input['id']}/expected")
+        fixtures = []
+        included = []
+        for case in cases:
+            job_id = case["job_id"]
+            if job_id not in active:
+                continue
+            puzzle_input = case["input"]
+            try:
+                input_path = cache.get("inputs", puzzle_input["input_sha256"], f"/v1/inputs/{puzzle_input['id']}/input")
+                expected_path = cache.get("inputs", puzzle_input["expected_sha256"],
+                                          f"/v1/inputs/{puzzle_input['id']}/expected")
+            except httpx.HTTPStatusError as error:
+                if error.response.status_code not in (403, 404):
+                    raise
+                heartbeat()
+                if job_id in active:
+                    raise
+                continue
+            fixtures.append((input_path, expected_path))
+            included.append(job_id)
+
         prepare_override, run_override = add_prepare_wrapper(project, job["prepare"], job["run"])
         job = {**job, "prepare_override": prepare_override, "run_override": run_override}
         manifest = None
@@ -248,51 +288,75 @@ def execute(settings: RunnerSettings, client: Client, job: dict) -> dict:
             manifest = workdir / "dependencies.toml"
             manifest.write_text(job["manifest_toml"])
 
-        command = bench_command(settings, job, workdir, project, input_path, expected_path, manifest)
+        command = bench_command(settings, job, workdir, project, fixtures, manifest)
         log.info("job %s: %s", job["job_id"], shlex.join(command))
         interval = max(5.0, job.get("lease_seconds", 180) / 3)
+        timeout = settings.job_timeout_seconds * len(fixtures)
         try:
-            returncode, output = run_bench(command, settings.job_timeout_seconds,
-                                           lambda step: client.heartbeat(job["job_id"], step), interval)
+            returncode, output = run_bench(command, timeout, heartbeat, interval)
         except OSError as error:
-            return {"status": "harness_error", "error": f"could not start bench: {error}", "log": ""}
-        if returncode is None:
-            return {"status": "harness_error", "log": output,
-                    "error": f"bench did not finish within {settings.job_timeout_seconds} s"}
+            failure = {"status": "harness_error", "error": f"could not start bench: {error}", "log": ""}
+            return dict.fromkeys(included, failure)
 
-        report_path = workdir / "bench" / "results" / "result.json"
-        if report_path.is_file():
-            report = json.loads(report_path.read_text())
-            return {"status": report.get("status", "harness_error"), "report": report, "log": output}
-        failure = STAGE_FAILURE.findall(output)
-        if failure:
-            stage, message = failure[-1]
-            return {"status": f"{stage}_failed", "failed_stage": stage, "error": message, "log": output}
-        return {"status": "harness_error", "error": f"bench exited {returncode} without a report", "log": output}
+        failure = missing_report(returncode, output, timeout)
+        outcomes = {}
+        for index, job_id in enumerate(included, 1):
+            if job_id not in active:
+                continue
+            directory = workdir / "bench"
+            if len(included) > 1:
+                directory = directory / "cases" / str(index)
+            report_path = directory / "results" / "result.json"
+            if report_path.is_file():
+                try:
+                    report = json.loads(report_path.read_text())
+                    if not isinstance(report, dict):
+                        raise ValueError("expected a JSON object")
+                except (OSError, ValueError) as error:
+                    outcomes[job_id] = {"status": "harness_error", "error": f"invalid case report: {error}", "log": output}
+                else:
+                    outcomes[job_id] = {"status": report.get("status", "harness_error"), "report": report, "log": output}
+            else:
+                outcomes[job_id] = failure
+        return outcomes
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+def missing_report(returncode: int | None, output: str, timeout: float) -> dict:
+    if returncode is None:
+        return {"status": "harness_error", "log": output, "error": f"bench did not finish within {timeout} s"}
+    failure = STAGE_FAILURE.findall(output)
+    if failure:
+        stage, message = failure[-1]
+        return {"status": f"{stage}_failed", "failed_stage": stage, "error": message, "log": output}
+    return {"status": "harness_error", "error": f"bench exited {returncode} without a report", "log": output}
+
+
 def run_once(settings: RunnerSettings, client: Client, *, claim_wait: float = 0) -> dict | None:
     job = client.claim({"runner_version": VERSION, "bench_command": settings.bench_command,
-                        "local": settings.bench_local}, wait=claim_wait)
+                        "local": settings.bench_local,
+                        "multi_input": bench_accepts(settings.bench_command, "repeat for multiple cases")}, wait=claim_wait)
     if job is None:
         return None
     try:
-        outcome = execute(settings, client, job)
+        outcomes = execute(settings, client, job)
     except LeaseLost:
         log.warning("job %s: lease lost, dropping it", job["job_id"])
         return {"job_id": job["job_id"], "status": "lease_lost"}
     except Exception as error:  # keep the daemon alive; report the failure
         log.exception("job %s crashed the runner", job["job_id"])
-        outcome = {"status": "harness_error", "error": f"runner error: {error}", "log": ""}
-    try:
-        client.heartbeat(job["job_id"], "uploading")
-        client.result(job["job_id"], outcome)
-    except LeaseLost:
-        log.warning("job %s: lease expired before the result was accepted", job["job_id"])
-    log.info("job %s finished: %s", job["job_id"], outcome["status"])
-    return {"job_id": job["job_id"], **outcome}
+        failure = {"status": "harness_error", "error": f"runner error: {error}", "log": ""}
+        outcomes = {case["job_id"]: failure for case in job.get("cases") or [job]}
+    for job_id, outcome in outcomes.items():
+        try:
+            client.heartbeat(job_id, "uploading")
+            client.result(job_id, outcome)
+        except LeaseLost:
+            log.warning("job %s: lease expired before the result was accepted", job_id)
+            continue
+        log.info("job %s finished: %s", job_id, outcome["status"])
+    return {"job_id": job["job_id"], **outcomes.get(job["job_id"], {"status": "lease_lost"})}
 
 
 def main() -> None:

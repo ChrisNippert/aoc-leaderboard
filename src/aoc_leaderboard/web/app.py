@@ -45,7 +45,7 @@ templates.env.filters["ns"] = fmt_ns
 STEPS = [("claimed", "Picked up"), ("downloading", "Downloading"), ("fetch", "Fetching dependencies"),
          ("prepare", "Building"), ("verification", "Checking output"),
          ("measured", "Warm-up and timed runs"), ("baseline", "Baseline"), ("uploading", "Uploading results")]
-STEP_NAMES = dict(STEPS)
+STEP_NAMES = {**dict(STEPS), "case": "Input"}
 BUSY_STATES = {"held", "queued", "running"}
 
 

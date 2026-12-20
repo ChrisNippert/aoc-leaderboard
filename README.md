@@ -26,6 +26,10 @@ uv run pytest
 The runner holds an idle job claim open for up to 25 seconds. A `204 No Content`
 response means the wait expired without a job.
 
+With a multi-input prog-bench installation, the runner builds once for a batch
+of timed inputs on the same submission. Check-only inputs run in a separate
+batch with their own run settings. Each input keeps its own result.
+
 The schema is created with `create_all` (no migrations yet). After a model
 change in development, move `data/leaderboard.db` aside and restart.
 

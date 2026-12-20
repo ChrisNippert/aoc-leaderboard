@@ -17,15 +17,16 @@ from aoc_leaderboard.storage import tar_bytes
 from aoc_leaderboard.web.app import create_app
 
 FAKE_BENCH = textwrap.dedent("""\
-    import argparse, json, pathlib, sys
+    import argparse, hashlib, json, pathlib, sys
     p = argparse.ArgumentParser()
-    for flag in ("--work-dir", "--project", "--prepare", "--run", "--input", "--expected",
+    p.add_argument("--input", action="append", help="repeat for multiple cases")
+    p.add_argument("--expected", action="append")
+    for flag in ("--work-dir", "--project", "--prepare", "--run",
                  "--runs", "--warmup", "--fetch", "--timeout", "--prepare-timeout"):
         p.add_argument(flag)
     p.add_argument("--local", action="store_true")
     a = p.parse_args()
     project = pathlib.Path(a.project)
-    size = len(pathlib.Path(a.input).read_bytes())
     mode = (project / "mode").read_text().strip() if (project / "mode").exists() else "ok"
     if mode == "prepare-fail":
         print("compiling...\\nerror: oops", flush=True)
@@ -35,28 +36,39 @@ FAKE_BENCH = textwrap.dedent("""\
         print("FETCH:" + pathlib.Path(a.fetch).read_text())
     results = pathlib.Path(a.work_dir) / "results"
     results.mkdir(parents=True)
-    base = int((project / "speed").read_text()) if (project / "speed").exists() else 1000
-    # Optional extra time per input byte, so solutions can differ by input size.
-    base += size * int((project / "per_byte").read_text()) if (project / "per_byte").exists() else 0
-    if mode == "wrong" or (mode == "wrong-big" and size > 6) or (mode == "mixed-failure" and size == 6):
-        status = "wrong_output"
-    elif mode == "timeout" or (mode in ("timeout-big", "mixed-failure") and size > 6):
-        status = "timeout"
-    else:
-        status = "ok"
-    rss = int((project / "memory").read_text()) if (project / "memory").exists() else 100
-    run = lambda i: {"status": "ok", "wall_time_ns": base + i, "rusage": {"user_time_ns": base, "max_rss_kib": rss + i % 2},
-                     "host": {"wall_time_ns": base * 1000}}
-    import hashlib
-    digest = lambda path: hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
-    report = {"schema_version": 1, "status": status, "argv": sys.argv[1:], "runner_image_id": "sha256:" + "ab" * 32,
-              "input_sha256": digest(a.input), "expected_sha256": digest(a.expected),
-              "verification": {"status": status}, "warmup_runs": [],
-              "measured_runs": [run(i) for i in range(int(a.runs))] if status == "ok" else [],
-              "baseline_runs": [{"status": "ok", "wall_time_ns": 5}],
-              "baseline_host": {"wall_time_ns": 12500000}}
-    (results / "result.json").write_text(json.dumps(report))
+    print("BUILD")
+    work = pathlib.Path(a.work_dir)
+    cases = []
+    for index, (input_path, expected_path) in enumerate(zip(a.input, a.expected, strict=True), 1):
+        size = len(pathlib.Path(input_path).read_bytes())
+        base = int((project / "speed").read_text()) if (project / "speed").exists() else 1000
+        # Optional extra time per input byte, so solutions can differ by input size.
+        base += size * int((project / "per_byte").read_text()) if (project / "per_byte").exists() else 0
+        if mode == "wrong" or (mode == "wrong-big" and size > 6) or (mode in ("mixed-failure", "wrong-first") and size == 6):
+            status = "wrong_output"
+        elif mode == "timeout" or (mode in ("timeout-big", "mixed-failure") and size > 6):
+            status = "timeout"
+        else:
+            status = "ok"
+        rss = int((project / "memory").read_text()) if (project / "memory").exists() else 100
+        run = lambda i: {"status": "ok", "wall_time_ns": base + i, "rusage": {"user_time_ns": base, "max_rss_kib": rss + i % 2},
+                         "host": {"wall_time_ns": base * 1000}}
+        digest = lambda path: hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+        report = {"schema_version": 1, "status": status, "argv": sys.argv[1:], "runner_image_id": "sha256:" + "ab" * 32,
+                  "input_sha256": digest(input_path), "expected_sha256": digest(expected_path),
+                  "verification": {"status": status}, "warmup_runs": [],
+                  "measured_runs": [run(i) for i in range(int(a.runs))] if status == "ok" else [],
+                  "baseline_runs": [{"status": "ok", "wall_time_ns": 5}],
+                  "baseline_host": {"wall_time_ns": 12500000}}
+        directory = results if len(a.input) == 1 else work / "cases" / str(index) / "results"
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / "result.json"
+        path.write_text(json.dumps(report))
+        cases.append({"index": index, "report": path.relative_to(work).as_posix(), "status": status})
+    if len(cases) > 1:
+        (results / "result.json").write_text(json.dumps({"cases": cases}))
     print(results / "result.json")
+    sys.exit(int(any(case["status"] != "ok" for case in cases)))
 """)
 
 TOKEN = "t0ken"
@@ -907,6 +919,31 @@ def test_puzzle_board_shows_completed_timings_for_timeouts(env):
     assert 'large (peak RAM)' in tab and '<td class="num">Timeout</td>' in tab
     filtered = client.get("/puzzles/1?language=Rust", headers=viewer).text
     assert "partial-case" not in filtered.split('<script id="board-views"', 1)[0]
+
+
+def test_runner_builds_once_for_compatible_inputs_and_keeps_case_results(env):
+    _, rs, app, client, api = env
+    add_puzzle(client)
+    add_input(client, "large", b"1 2 3\n" * 10)
+    add_input(client, "edge", b"1 2 3\n" * 3, kind="generality")
+    assert submit(client, "alice", "x", project(mode="wrong-first")).status_code == 303
+
+    assert len(drain(rs, api)) == 2  # one timed invocation, one check-only invocation
+    with app.state.sessionmaker() as session:
+        first, second, check = session.scalars(select(Job).order_by(Job.id)).all()
+        assert [job.result.status for job in (first, second, check)] == ["wrong_output", "ok", "ok"]
+        assert first.claimed_at == second.claimed_at
+        timed_args = first.result.report["argv"]
+        assert timed_args == second.result.report["argv"]
+        assert timed_args.count("--input") == timed_args.count("--expected") == 2
+        assert timed_args[timed_args.index("--runs") + 1] == "3"
+        assert first.result.log.count("BUILD") == second.result.log.count("BUILD") == 1
+        check_args = check.result.report["argv"]
+        assert check_args.count("--input") == 1
+        assert check_args[check_args.index("--runs") + 1] == "1"
+        for job in (first, second, check):
+            assert job.result.report["input_sha256"] == job.input.input_sha256
+            assert job.result.report["expected_sha256"] == job.input.expected_sha256
 
 
 def test_check_only_input_must_pass_and_is_run_once(env):
