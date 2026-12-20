@@ -13,7 +13,7 @@ from time import monotonic
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -36,6 +36,7 @@ class Outcome(BaseModel):
     error: str | None = None
     log: str = ""
     report: dict | None = None
+    warmup: int = Field(0, ge=0, le=100)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -69,15 +70,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(409, "job is not leased to this worker")
         return job
 
-    def try_claim(worker: str, info: dict | None, session: Session, multi_input: bool):
+    def try_claim(worker: str, info: dict | None, session: Session, multi_input: bool, recipe: bool):
         if info:
             row = session.scalar(select(Worker).where(Worker.name == worker))
             row.info = {str(k)[:50]: str(v)[:500] for k, v in list(info.items())[:20]}
             session.commit()
         expire_leases(session)
         release_held(session, settings.max_queued_per_user)
-        if multi_input:
-            jobs = claim_batch(session, worker, settings.lease_seconds)
+        if multi_input or recipe:
+            jobs = claim_batch(session, worker, settings.lease_seconds, recipe=recipe)
             job = jobs[0] if jobs else None
         else:
             job = claim(session, worker, settings.lease_seconds)
@@ -88,8 +89,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         puzzle = submission.entry.puzzle
         manifest = fetch_manifest.render_manifest(submission.manifest) if submission.manifest else None
         # A check-only input needs one correct run, not timings.
-        runs, warmup = ((puzzle.runs or settings.runs), (puzzle.warmup if puzzle.warmup is not None
-                                                          else settings.warmup)) if puzzle_input.timed else (1, 0)
+        def run_settings(row):
+            if not row.timed:
+                return {"runs": 1, "warmup": 0}
+            return {"runs": puzzle.runs or settings.runs,
+                    "warmup": puzzle.warmup if puzzle.warmup is not None else settings.warmup}
+
         def input_data(puzzle_input):
             return {"id": puzzle_input.id, "name": puzzle_input.label, "input_sha256": puzzle_input.input_sha256,
                     "expected_sha256": puzzle_input.expected_sha256}
@@ -97,8 +102,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         payload = {
             "job_id": job.id,
             "lease_seconds": settings.lease_seconds,
-            "runs": runs,
-            "warmup": warmup,
+            **run_settings(puzzle_input),
             "timeout": puzzle.timeout_seconds,  # None: the worker's default
             "prepare_timeout": puzzle.build_timeout_seconds,
             "tree_hash": submission.tree_hash,
@@ -108,17 +112,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "input": input_data(puzzle_input),
         }
         if len(jobs) > 1:
-            payload["cases"] = [{"job_id": member.id, "input": input_data(member.input)} for member in jobs]
+            payload["cases"] = [{"job_id": member.id, "input": input_data(member.input), **run_settings(member.input)}
+                                for member in jobs]
         return payload
 
     @app.post("/v1/claim")
     async def claim_job(request: Request, info: dict | None = None, wait: float = Query(0, ge=0, le=30),
                         worker: str = Depends(worker_dep)):
         multi_input = (info or {}).get("multi_input") is True
+        recipe = (info or {}).get("recipe") is True
 
         def attempt(info):
             with maker() as session:
-                return try_claim(worker, info, session, multi_input)
+                return try_claim(worker, info, session, multi_input, recipe)
 
         deadline = monotonic() + wait
         job = await run_in_threadpool(attempt, info)

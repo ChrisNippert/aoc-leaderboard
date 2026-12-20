@@ -157,18 +157,28 @@ def bench_accepts(bench: str, flag: str) -> bool:
 
 
 def bench_command(settings: RunnerSettings, job: dict, workdir: Path, project: Path,
-                  fixtures: list[tuple[Path, Path]], manifest: Path | None) -> list[str]:
+                  cases: list[dict], fixtures: list[tuple[Path, Path]], manifest: Path | None) -> list[str]:
     command = [
         *shlex.split(settings.bench_command),
         "--work-dir", str(workdir / "bench"),
         "--project", str(project),
         "--prepare", job.get("prepare_override") or job["prepare"],
         "--run", (job.get("run_override") or (job["run"], []))[0],
-        "--runs", str(int(job["runs"])),
-        "--warmup", str(int(job["warmup"])),
     ]
-    for input_path, expected_path in fixtures:
-        command += ["--input", str(input_path), "--expected", str(expected_path)]
+    if bench_accepts(settings.bench_command, "--recipe"):
+        recipe = workdir / "recipe.toml"
+        chunks = []
+        for case, (input_path, expected_path) in zip(cases, fixtures, strict=True):
+            runs = case.get("runs", job["runs"]) + case.get("warmup", job["warmup"])
+            chunks.append(f'[[case]]\ninput = {json.dumps(str(input_path.absolute()), ensure_ascii=False)}\n'
+                          f'expected = {json.dumps(str(expected_path.absolute()), ensure_ascii=False)}\n'
+                          f'[[case.batch]]\nruns = {runs}\n')
+        recipe.write_text("\n".join(chunks))
+        command += ["--recipe", str(recipe)]
+    else:
+        command += ["--runs", str(job["runs"]), "--warmup", str(job["warmup"])]
+        for input_path, expected_path in fixtures:
+            command += ["--input", str(input_path), "--expected", str(expected_path)]
     for argument in (job.get("run_override") or (job["run"], []))[1]:
         command += ["--run-arg", argument]
     if job.get("timeout"):
@@ -279,7 +289,7 @@ def execute(settings: RunnerSettings, client: Client, job: dict) -> dict[int, di
                     raise
                 continue
             fixtures.append((input_path, expected_path))
-            included.append(job_id)
+            included.append(case)
 
         prepare_override, run_override = add_prepare_wrapper(project, job["prepare"], job["run"])
         job = {**job, "prepare_override": prepare_override, "run_override": run_override}
@@ -288,7 +298,7 @@ def execute(settings: RunnerSettings, client: Client, job: dict) -> dict[int, di
             manifest = workdir / "dependencies.toml"
             manifest.write_text(job["manifest_toml"])
 
-        command = bench_command(settings, job, workdir, project, fixtures, manifest)
+        command = bench_command(settings, job, workdir, project, included, fixtures, manifest)
         log.info("job %s: %s", job["job_id"], shlex.join(command))
         interval = max(5.0, job.get("lease_seconds", 180) / 3)
         timeout = settings.job_timeout_seconds * len(fixtures)
@@ -296,11 +306,12 @@ def execute(settings: RunnerSettings, client: Client, job: dict) -> dict[int, di
             returncode, output = run_bench(command, timeout, heartbeat, interval)
         except OSError as error:
             failure = {"status": "harness_error", "error": f"could not start bench: {error}", "log": ""}
-            return dict.fromkeys(included, failure)
+            return {case["job_id"]: failure for case in included}
 
         failure = missing_report(returncode, output, timeout)
         outcomes = {}
-        for index, job_id in enumerate(included, 1):
+        for index, case in enumerate(included, 1):
+            job_id = case["job_id"]
             if job_id not in active:
                 continue
             directory = workdir / "bench"
@@ -315,7 +326,8 @@ def execute(settings: RunnerSettings, client: Client, job: dict) -> dict[int, di
                 except (OSError, ValueError) as error:
                     outcomes[job_id] = {"status": "harness_error", "error": f"invalid case report: {error}", "log": output}
                 else:
-                    outcomes[job_id] = {"status": report.get("status", "harness_error"), "report": report, "log": output}
+                    outcomes[job_id] = {"status": report.get("status", "harness_error"), "report": report, "log": output,
+                                        "warmup": case.get("warmup", job["warmup"])}
             else:
                 outcomes[job_id] = failure
         return outcomes
@@ -336,7 +348,8 @@ def missing_report(returncode: int | None, output: str, timeout: float) -> dict:
 def run_once(settings: RunnerSettings, client: Client, *, claim_wait: float = 0) -> dict | None:
     job = client.claim({"runner_version": VERSION, "bench_command": settings.bench_command,
                         "local": settings.bench_local,
-                        "multi_input": bench_accepts(settings.bench_command, "repeat for multiple cases")}, wait=claim_wait)
+                        "multi_input": bench_accepts(settings.bench_command, "repeat for multiple cases"),
+                        "recipe": bench_accepts(settings.bench_command, "--recipe")}, wait=claim_wait)
     if job is None:
         return None
     try:

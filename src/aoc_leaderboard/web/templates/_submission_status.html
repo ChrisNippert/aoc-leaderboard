@@ -32,7 +32,11 @@
     {% endif %}
     {# The first failed run: the check run, else the first failed warm-up or timed run. #}
     {% set report = result.report or {} %}
-    {% set runs = (report.get("warmup_runs") or []) + (report.get("measured_runs") or []) %}
+    {% if report.get("timing") == "recipe" %}
+    {% set runs = (report.get("batches") or [])|sum(attribute="runs", start=[]) %}
+    {% else %}
+    {% set runs = (report.get("warmup_runs") or []) + (report.get("measured_runs") or report.get("runs") or []) %}
+    {% endif %}
     {% set failed = v if v.get("status") not in (None, "ok") else (runs|rejectattr("status", "equalto", "ok")|first) %}
     {% if failed %}
     {% set on = " on input " ~ result.job.input.label if outcomes|length > 1 else "" %}

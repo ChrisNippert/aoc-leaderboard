@@ -12,12 +12,23 @@ def _int(value):
     return value if type(value) is int else None
 
 
-def samples_from_report(report: dict | None) -> list[Sample]:
+def samples_from_report(report: dict | None, warmup: int = 0) -> list[Sample]:
     if not report:
         return []
     verification = report.get("verification")
     groups = [("verification", [verification] if isinstance(verification, dict) else [])]
-    groups += [(phase, report.get(f"{phase}_runs") or []) for phase in ("warmup", "measured", "baseline")]
+    if report.get("timing") == "recipe":
+        warmups, measured = [], []
+        # Each guest starts cold. Its first executions are warm-ups for that guest.
+        for batch in report.get("batches") or []:
+            runs = batch.get("runs") or []
+            warmups.extend(runs[:warmup])
+            measured.extend(runs[warmup:])
+        groups.extend((("warmup", warmups), ("measured", measured)))
+    else:
+        groups.extend((("warmup", report.get("warmup_runs") or []),
+                       ("measured", report.get("measured_runs") or report.get("runs") or [])))
+    groups.append(("baseline", report.get("baseline_runs") or []))
     samples = []
     for phase, runs in groups:
         for idx, run in enumerate(runs):
@@ -49,7 +60,7 @@ def record(session: Session, job: Job, outcome: dict) -> Result:
         error=(str(outcome["error"])[:8192] if outcome.get("error") else None),
         log=str(outcome.get("log") or "")[-LOG_LIMIT:],
         report=report, rootfs_sha256=image[:64] if image else None,
-        samples=samples_from_report(report),
+        samples=samples_from_report(report, outcome.get("warmup", 0)),
     )
     session.add(result)
     job.state = "done" if report is not None else "failed"

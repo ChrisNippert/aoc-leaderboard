@@ -26,9 +26,10 @@ uv run pytest
 The runner holds an idle job claim open for up to 25 seconds. A `204 No Content`
 response means the wait expired without a job.
 
-With a multi-input prog-bench installation, the runner builds once for a batch
-of timed inputs on the same submission. Check-only inputs run in a separate
-batch with their own run settings. Each input keeps its own result.
+With a recipe-capable prog-bench installation, timed and check-only inputs can
+share one build. Each input has its own execution count and result. The
+leaderboard separates the configured warm-up runs from the measured runs in
+each recipe report. Older harnesses use their original command-line options.
 
 The schema is created with `create_all` (no migrations yet). After a model
 change in development, move `data/leaderboard.db` aside and restart.

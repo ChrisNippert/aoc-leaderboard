@@ -17,8 +17,9 @@ from aoc_leaderboard.storage import tar_bytes
 from aoc_leaderboard.web.app import create_app
 
 FAKE_BENCH = textwrap.dedent("""\
-    import argparse, hashlib, json, pathlib, sys
+    import argparse, hashlib, json, pathlib, sys, tomllib
     p = argparse.ArgumentParser()
+    p.add_argument("--recipe", help=argparse.SUPPRESS)
     p.add_argument("--input", action="append", help="repeat for multiple cases")
     p.add_argument("--expected", action="append")
     for flag in ("--work-dir", "--project", "--prepare", "--run",
@@ -26,6 +27,11 @@ FAKE_BENCH = textwrap.dedent("""\
         p.add_argument(flag)
     p.add_argument("--local", action="store_true")
     a = p.parse_args()
+    recipe_cases = []
+    if a.recipe:
+        recipe_cases = tomllib.loads(pathlib.Path(a.recipe).read_text())["case"]
+        a.input = [case["input"] for case in recipe_cases]
+        a.expected = [case["expected"] for case in recipe_cases]
     project = pathlib.Path(a.project)
     mode = (project / "mode").read_text().strip() if (project / "mode").exists() else "ok"
     if mode == "prepare-fail":
@@ -57,9 +63,14 @@ FAKE_BENCH = textwrap.dedent("""\
         report = {"schema_version": 1, "status": status, "argv": sys.argv[1:], "runner_image_id": "sha256:" + "ab" * 32,
                   "input_sha256": digest(input_path), "expected_sha256": digest(expected_path),
                   "verification": {"status": status}, "warmup_runs": [],
-                  "measured_runs": [run(i) for i in range(int(a.runs))] if status == "ok" else [],
+                  "measured_runs": [run(i) for i in range(int(a.runs or 0))] if status == "ok" else [],
                   "baseline_runs": [{"status": "ok", "wall_time_ns": 5}],
                   "baseline_host": {"wall_time_ns": 12500000}}
+        if recipe_cases:
+            recipe = recipe_cases[index - 1]["batch"]
+            report.update(timing="recipe", recipe=recipe, batches=[
+                {"runs": [run(i) for i in range(recipe[0]["runs"])]}] if status == "ok" else [])
+            del report["measured_runs"], report["warmup_runs"]
         directory = results if len(a.input) == 1 else work / "cases" / str(index) / "results"
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / "result.json"
@@ -1066,6 +1077,26 @@ def test_admin_can_reorder_inputs_without_rerunning(env):
     auth = {"X-Worker": "home", "Authorization": f"Bearer {TOKEN}"}
     batch = api.post("/v1/claim", headers=auth, json={"multi_input": True}).json()
     assert [case["input"]["id"] for case in batch["cases"]] == [small_id, large_id]
+
+
+def test_recipe_combines_timed_and_check_only_inputs_and_excludes_warmups(env):
+    _, rs, app, client, api = env
+    bench = Path(rs.bench_command.split()[-1])
+    bench.write_text(FAKE_BENCH.replace('help=argparse.SUPPRESS', 'help="benchmark recipe"'))
+    add_puzzle(client)
+    add_input(client, "edge", b"1 2 3\n" * 3, kind="generality")
+    assert client.post("/admin/puzzles/1", headers=as_user("admin"), data={"runs": "2", "warmup": "1"},
+                       follow_redirects=False).status_code == 303
+    assert submit(client, "alice", "recipe-case", project()).status_code == 303
+    assert len(drain(rs, api)) == 1
+    with app.state.sessionmaker() as session:
+        timed, check = session.scalars(select(Job).order_by(Job.id)).all()
+        assert timed.result.report["recipe"] == [{"runs": 3}]
+        assert check.result.report["recipe"] == [{"runs": 1}]
+        assert [(s.phase, s.wall_time_ns) for s in timed.result.samples if s.phase in ("warmup", "measured")] == [
+            ("warmup", 1000), ("measured", 1001), ("measured", 1002)]
+        assert [s.phase for s in check.result.samples].count("warmup") == 0
+    assert "recipe-case" in client.get("/puzzles/1", headers=as_user("alice")).text
 
 
 def test_check_only_input_must_pass_and_is_run_once(env):

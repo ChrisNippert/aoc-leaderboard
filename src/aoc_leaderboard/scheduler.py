@@ -48,12 +48,12 @@ def claim(session: Session, worker: str, lease_seconds: int, last_user: int | No
     return next(iter(_claim(session, worker, lease_seconds, last_user, batch=False)), None)
 
 
-def claim_batch(session: Session, worker: str, lease_seconds: int) -> list[Job]:
+def claim_batch(session: Session, worker: str, lease_seconds: int, *, recipe: bool = False) -> list[Job]:
     """Claim compatible inputs for one submission under the same lease deadline."""
-    return _claim(session, worker, lease_seconds, None, batch=True)
+    return _claim(session, worker, lease_seconds, None, batch=True, recipe=recipe)
 
 
-def _claim(session: Session, worker: str, lease_seconds: int, last_user: int | None, *, batch: bool) -> list[Job]:
+def _claim(session: Session, worker: str, lease_seconds: int, last_user: int | None, *, batch: bool, recipe: bool = False) -> list[Job]:
     if last_user is None:
         last_user = last_claimed_user(session)
     rows = session.execute(
@@ -81,13 +81,15 @@ def _claim(session: Session, worker: str, lease_seconds: int, last_user: int | N
     jobs = [job]
     if batch:
         siblings = session.scalars(
-            select(Job).where(Job.submission_id == job.submission_id, Job.kind == job.kind,
+            select(Job).where(Job.submission_id == job.submission_id,
                               Job.id != job.id, Job.state.in_(("held", "queued")))
             .order_by(Job.id)
         ).all()
         inputs = {job.input_id}
         for sibling in siblings:
-            if sibling.input_id in inputs or sibling.input.timed != job.input.timed:
+            if sibling.input_id in inputs:
+                continue
+            if not recipe and (sibling.kind != job.kind or sibling.input.timed != job.input.timed):
                 continue
             claimed = session.execute(
                 update(Job).where(Job.id == sibling.id, Job.state.in_(("held", "queued"))).values(**lease)
