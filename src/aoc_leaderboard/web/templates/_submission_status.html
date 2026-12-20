@@ -24,11 +24,6 @@
     {% if stale %}<div class="bad">This result was measured against an older input for this puzzle, so it doesn't count on the board until it's rerun.</div>{% endif %}
     {% if show_output %}
     {% set v = (result.report or {}).get("verification") or {} %}
-    {% if visible and (v.get("stdout") or v.get("stderr")) %}
-    <h4 class="output-head">What the program printed on the check run</h4>
-    {% if v.get("stdout") %}<div class="muted">stdout (the start, up to 4 KiB)</div><pre>{{ v.get("stdout") }}</pre>{% endif %}
-    {% if v.get("stderr") %}<div class="muted">stderr (the end, up to 4 KiB)</div><pre>{{ v.get("stderr") }}</pre>{% endif %}
-    {% endif %}
     {% if v.get("status") == "exit_error" %}
     <div class="bad">The program exited with status {{ v.get("exit_code") }} on the check run, before any timed runs.{% if not v.get("stderr") %} It wrote nothing to stderr.{% endif %}</div>
     {% endif %}
@@ -84,6 +79,21 @@
   </div>
   {% endif %}
 </div>
+
+{% if verification_failures %}
+<h3>Verification errors</h3>
+{% for outcome, verification in verification_failures %}
+<details class="card" id="verification-{{ outcome.input.id }}-{{ outcome.result.id }}" hx-preserve{% if loop.first %} open{% endif %}>
+  <summary>{{ outcome.input.label }} · <span class="bad">{{ verification.status|replace("_", " ") }}</span></summary>
+  {% if verification.get("exit_code") is not none %}<div>Exit status: {{ verification.exit_code }}</div>{% endif %}
+  {% if verification.get("signal") is not none %}<div>Signal: {{ verification.signal }}</div>{% endif %}
+  {% if verification.get("error") %}<p class="bad">{{ verification.error }}</p>{% endif %}
+  {% if verification.get("stdout") %}<div class="muted">stdout (the start, up to 4 KiB)</div><pre>{{ verification.stdout }}</pre>{% endif %}
+  {% if verification.get("stderr") %}<div class="muted">stderr (the end, up to 4 KiB)</div><pre>{{ verification.stderr }}</pre>{% endif %}
+  {% if not verification.get("stdout") and not verification.get("stderr") %}<p class="muted">No program output was captured.</p>{% endif %}
+</details>
+{% endfor %}
+{% endif %}
 
 {% set baseline_hosts = measured|map(attribute="result.baseline_host_wall_time_ns")|reject("none")|list %}
 {% if measured|map(attribute="result.samples")|select|list or baseline_hosts %}

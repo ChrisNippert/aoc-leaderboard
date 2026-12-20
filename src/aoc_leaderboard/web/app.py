@@ -439,8 +439,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         private_log = private_output or (result is not None and result.job.private_log)
         measured = [o for o in found if o.result is not None
                     and (user.is_admin or o.status == "ok" or not output_is_private(o.result))]
+        verification_failures = []
+        if visible:
+            for outcome in found:
+                if outcome.result is None or (not user.is_admin and output_is_private(outcome.result)):
+                    continue
+                verification = (outcome.result.report or {}).get("verification")
+                if isinstance(verification, dict) and verification.get("status") not in (None, "ok"):
+                    verification_failures.append((outcome, verification))
         return dict(submission=submission, entry=entry, result=result,
                     outcomes=found, measured=measured, overall=overall, status=boards.overall_status(found),
+                    verification_failures=verification_failures,
                     score=timed[0].time if len(timed) == 1 else None,
                     memory=timed[0].memory if len(timed) == 1 else None,
                     visible=visible, files=storage.list_files(submission.tree_hash) if visible else [],

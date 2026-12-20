@@ -843,7 +843,7 @@ def test_failed_check_run_shows_program_output(env):
         result.samples[0].wall_time_ns = 241_250_000
         session.commit()
     page = client.get("/submissions/1", headers=as_user("alice")).text
-    assert "answer 41" in page and "debug!" in page and "What the program printed" in page
+    assert "answer 41" in page and "debug!" in page and "Verification errors" in page
     assert "241.250 ms" in page
     assert "answer 41" in client.get("/submissions/1", headers=as_user("admin")).text
     assert "answer 41" not in client.get("/submissions/1", headers=as_user("bob")).text
@@ -905,6 +905,33 @@ def add_input(client, name, data: bytes, answer: bytes = b"6\n", kind="official"
                     data={"name": name, "kind": kind, "note": f"{name} note"},
                     files={"input": ("in.txt", data), "expected": ("ans.txt", answer)}, follow_redirects=False)
     assert r.status_code == 303, r.text
+
+
+def test_submission_shows_each_visible_verification_failure(env):
+    _, rs, app, client, api = env
+    add_puzzle(client)
+    add_input(client, "second", b"second fixture")
+    add_input(client, "private case", b"private fixture")
+    admin, owner, visitor = as_user("admin"), as_user("alice"), as_user("bob")
+    assert client.post("/admin/puzzles/1/inputs/3", headers=admin, data={"private": "1"},
+                       follow_redirects=False).status_code == 303
+    assert submit(client, "alice", "x", project(mode="wrong")).status_code == 303
+    drain(rs, api)
+    with app.state.sessionmaker.begin() as session:
+        for job, output in zip(session.scalars(select(Job).order_by(Job.id)),
+                               ("first answer", "second answer", "hidden answer"), strict=True):
+            job.result.report = {**job.result.report, "verification": {"status": "wrong_output", "stdout": output}}
+
+    for route in ("/submissions/1", "/submissions/1/events"):
+        page = client.get(route, headers=owner).text
+        assert "first answer" in page and "second answer" in page
+        assert "hidden answer" not in page
+    assert "hidden answer" in client.get("/submissions/1", headers=admin).text
+    assert "second answer" not in client.get("/submissions/1", headers=visitor).text
+    assert client.post("/entries/1/visibility", headers=owner, data={"public": "1"},
+                       follow_redirects=False).status_code == 303
+    shared = client.get("/submissions/1", headers=visitor).text
+    assert "first answer" in shared and "second answer" in shared and "hidden answer" not in shared
 
 
 def test_several_inputs_rank_by_geometric_mean_with_tabs(env):
